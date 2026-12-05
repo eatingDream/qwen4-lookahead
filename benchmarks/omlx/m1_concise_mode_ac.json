@@ -1,0 +1,67 @@
+{
+  "task": "concise_e2e",
+  "mode": "lookahead_concise",
+  "tau": 0.8,
+  "total_e2e_s": 124.45,
+  "sustained_decode_tok_s": 6.346,
+  "telemetry": {
+    "decode_steps": 736,
+    "true_misses": 61204,
+    "prefetches_issued": 17398,
+    "prefetches_hit_miss": 14824,
+    "prefetches_wasted": 2574,
+    "miss_precision": 0.8521,
+    "miss_recall": 0.2422,
+    "wasted_ratio": 0.1479,
+    "probe_submit_ms": 14538.4,
+    "circuit_breaker": {
+      "base_tau": 0.8,
+      "active_tau": 0.8,
+      "bypassed": false,
+      "window_steps_filled": 64,
+      "rolling_precision_64steps": 0.8438,
+      "escalations": 0,
+      "bypass_trips": 0,
+      "bypassed_decode_steps": 0,
+      "recoveries": 0
+    }
+  },
+  "prompts": [
+    {
+      "n_tokens": 340,
+      "prefill_s": 5.263,
+      "decode_s": 55.435,
+      "e2e_s": 60.698,
+      "decode_tok_s": 6.115,
+      "has_think_close": true,
+      "think_info": {
+        "think_tokens": 111,
+        "think_closed": true,
+        "stop_reason": "natural",
+        "max_think_tokens": 160,
+        "soft_think_tokens": 80
+      },
+      "final_answer_preview": "## Setting Up\n\nLet **n** = number of notebooks.\nThen **n + 4** = number of pens (4 more pens than notebooks).\n\n**Cost equation:**\n\n$$3n + 1.50(n + 4) = 28.50$$\n\n## Solving\n\n$$3n + 1.50n + 6.00 = 28.50$$\n\n$$4.50n = 22.50$",
+      "domain": "gsm_logic",
+      "phys_gb": 6.98
+    },
+    {
+      "n_tokens": 398,
+      "prefill_s": 3.206,
+      "decode_s": 60.546,
+      "e2e_s": 63.752,
+      "decode_tok_s": 6.557,
+      "has_think_close": true,
+      "think_info": {
+        "think_tokens": 148,
+        "think_closed": true,
+        "stop_reason": "adaptive_loop_stop",
+        "max_think_tokens": 160,
+        "soft_think_tokens": 80
+      },
+      "final_answer_preview": "7^100 ≡ 9 (mod 13).\n\n**Proof.**\n\nSince 13 is prime and gcd(7, 13) = 1, Fermat's Little Theorem gives\n\n7^12 ≡ 1 (mod 13).\n\nWrite 100 = 12·8 + 4. Then\n\n7^100 = (7^12)^8 · 7^4 ≡ 1^8 · 7^4 = 7^4 (mod 13).\n\nNow compute 7^4 mo",
+      "domain": "num_theory",
+      "phys_gb": 7.25
+    }
+  ]
+}

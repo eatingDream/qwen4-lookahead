@@ -1,0 +1,44 @@
+{
+  "task": "ood_cb",
+  "mode": "lookahead_cb_off",
+  "tau": 0.35,
+  "total_e2e_s": 43.914,
+  "sustained_decode_tok_s": 5.52,
+  "telemetry": {
+    "decode_steps": 190,
+    "true_misses": 17467,
+    "prefetches_issued": 16749,
+    "prefetches_hit_miss": 9942,
+    "prefetches_wasted": 6807,
+    "miss_precision": 0.5936,
+    "miss_recall": 0.5692,
+    "wasted_ratio": 0.4064,
+    "probe_submit_ms": 4853.209
+  },
+  "prompts": [
+    {
+      "n_tokens": 96,
+      "prefill_s": 4.704,
+      "decode_s": 16.726,
+      "e2e_s": 21.43,
+      "decode_tok_s": 5.68,
+      "has_think_close": false,
+      "think_info": null,
+      "final_answer_preview": "code error correction threshold and the tradeoff with physical qubit count. I should give a detailed explanation in Japanese. Let me structure:\n\n1. 表面符号の基礎（格子構造、データ量子ビット、検査量子ビット、 stabilizer、境界条件）\n2. 誤り訂正しきい値とは（物理誤り率 p と論",
+      "domain": "ja_ood",
+      "phys_gb": 6.96
+    },
+    {
+      "n_tokens": 96,
+      "prefill_s": 4.788,
+      "decode_s": 17.696,
+      "e2e_s": 22.484,
+      "decode_tok_s": 5.368,
+      "has_think_close": false,
+      "think_info": null,
+      "final_answer_preview": "ce\", \"p99_ms\", \"error_rate\", \"region\", \"retry_budget\". Minified means no extra whitespace. Realistic numeric values.\n\nLet me produce it carefully. trace_id should be a string (hex), service string, p99_ms number, error_r",
+      "domain": "json_ood",
+      "phys_gb": 7.35
+    }
+  ]
+}

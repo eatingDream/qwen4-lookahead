@@ -1,0 +1,145 @@
+{
+  "ppl": {
+    "stock": {
+      "ppl": 9.9884,
+      "tokens": 2040,
+      "mode_b_skipped_cold": 0,
+      "mode_b_total_routed": 0
+    },
+    "mode_b": {
+      "ppl": 10.0127,
+      "tokens": 2040,
+      "mode_b_skipped_cold": 2412,
+      "mode_b_total_routed": 655360,
+      "skip_fraction": 0.0037
+    },
+    "mode_b_ppl_delta_pct": 0.2433
+  },
+  "modes": {
+    "stock": {
+      "gpu_name": "NVIDIA A100-SXM4-80GB",
+      "mode": "stock",
+      "batch_size": 32,
+      "max_new_tokens": 640,
+      "resident_fraction": 0.25,
+      "cold_skip_thresh": null,
+      "mode_b_min_keep": null,
+      "max_think_tokens": null,
+      "soft_think_tokens": null,
+      "wikitext2_ppl": {
+        "ppl": 9.9884,
+        "tokens": 2040,
+        "mode_b_skipped_cold": 0,
+        "mode_b_total_routed": 0
+      },
+      "mode_b_skipped_cold_gen": 0,
+      "mode_b_total_routed_gen": 0,
+      "gsm8k": {
+        "n": 16,
+        "correct": 15,
+        "score": 0.9375,
+        "finished_eos": 16,
+        "avg_tokens": 294.0,
+        "avg_e2e_s": 372.24
+      },
+      "math500": {
+        "n": 8,
+        "correct": 5,
+        "score": 0.625,
+        "finished_eos": 7,
+        "avg_tokens": 374.5,
+        "avg_e2e_s": 417.14
+      },
+      "humaneval": {
+        "n": 8,
+        "correct": 8,
+        "score": 1.0,
+        "finished_eos": 8,
+        "avg_tokens": 199.6,
+        "avg_e2e_s": 319.54
+      }
+    },
+    "mode_b": {
+      "gpu_name": "NVIDIA A100-SXM4-80GB",
+      "mode": "mode_b",
+      "batch_size": 32,
+      "max_new_tokens": 640,
+      "resident_fraction": 0.25,
+      "cold_skip_thresh": 0.045,
+      "mode_b_min_keep": 6,
+      "max_think_tokens": null,
+      "soft_think_tokens": null,
+      "wikitext2_ppl": {
+        "ppl": 10.0127,
+        "tokens": 2040,
+        "mode_b_skipped_cold": 2412,
+        "mode_b_total_routed": 655360,
+        "skip_fraction": 0.0037
+      },
+      "mode_b_skipped_cold_gen": 81362,
+      "mode_b_total_routed_gen": 10659840,
+      "gsm8k": {
+        "n": 16,
+        "correct": 15,
+        "score": 0.9375,
+        "finished_eos": 16,
+        "avg_tokens": 295.9,
+        "avg_e2e_s": 380.86
+      },
+      "math500": {
+        "n": 8,
+        "correct": 6,
+        "score": 0.75,
+        "finished_eos": 7,
+        "avg_tokens": 401.8,
+        "avg_e2e_s": 442.59
+      },
+      "humaneval": {
+        "n": 8,
+        "correct": 8,
+        "score": 1.0,
+        "finished_eos": 8,
+        "avg_tokens": 208.9,
+        "avg_e2e_s": 329.92
+      }
+    },
+    "mode_c": {
+      "gpu_name": "NVIDIA A100-SXM4-80GB",
+      "mode": "mode_c",
+      "batch_size": 32,
+      "max_new_tokens": 640,
+      "resident_fraction": 0.25,
+      "cold_skip_thresh": null,
+      "mode_b_min_keep": null,
+      "max_think_tokens": 256,
+      "soft_think_tokens": 128,
+      "wikitext2_ppl": null,
+      "mode_b_skipped_cold_gen": 0,
+      "mode_b_total_routed_gen": 0,
+      "gsm8k": {
+        "n": 16,
+        "correct": 15,
+        "score": 0.9375,
+        "finished_eos": 16,
+        "avg_tokens": 285.1,
+        "avg_e2e_s": 367.23
+      },
+      "math500": {
+        "n": 8,
+        "correct": 5,
+        "score": 0.625,
+        "finished_eos": 7,
+        "avg_tokens": 374.5,
+        "avg_e2e_s": 417.1
+      },
+      "humaneval": {
+        "n": 8,
+        "correct": 8,
+        "score": 1.0,
+        "finished_eos": 8,
+        "avg_tokens": 199.6,
+        "avg_e2e_s": 319.5
+      }
+    }
+  }
+}

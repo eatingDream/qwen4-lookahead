@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+*.pt
+*.npz
+*.safetensors
+*.log
+.pytest_cache/
+.DS_Store
+traces/
+out/
+offload_cache/
+release_assets/

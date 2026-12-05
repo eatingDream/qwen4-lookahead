@@ -1,0 +1,535 @@
+diff --git a/engine/include/strata/core/expert_source.hpp b/engine/include/strata/core/expert_source.hpp
+index 6a3ddb1..530cf41 100644
+--- a/engine/include/strata/core/expert_source.hpp
++++ b/engine/include/strata/core/expert_source.hpp
+@@ -20,6 +20,7 @@
+ //      internal offsets are compile-time constants and reading a 640-wide expert as a 2560-wide one walks off
+ //      the end into the next expert's bytes without faulting.
+ #pragma once
++#include "strata/core/qwen4_lookahead_strata.hpp"
+ 
+ #include "strata/core/expert_cache.hpp"
+ #include "strata/core/pinned.hpp"
+@@ -378,6 +379,10 @@ private:
+     ForesightSwap* fs_ = nullptr;    ///< (under mu_)
+     std::vector<float> x_;           ///< pending activation buffer (overwritten by submit() without dropping!)
+     std::vector<float> work_x_;      ///< worker's active copy while busy_ == true
++    Qwen4LookaheadWeights q4la_;
++    const float* delta_ptr_ = nullptr;
++    const volatile uint32_t* delta_seq_ptr_ = nullptr;
++    uint32_t delta_want_ = 0;
+     std::atomic<int64_t> predicted_{0}, skipped_{0};
+     std::atomic<uint64_t> busy_us_{0};
+     // STRATA_LOOKAHEAD_STATS
+diff --git a/engine/include/strata/core/verify.hpp b/engine/include/strata/core/verify.hpp
+index c78a852..2511efe 100644
+--- a/engine/include/strata/core/verify.hpp
++++ b/engine/include/strata/core/verify.hpp
+@@ -812,6 +812,12 @@ private:
+     uint32_t nf_mask_ = 0;                ///< nonfinite_in(): bit t = row t
+     void note_nonfinite(int T, const int64_t* pos_b);   ///< the window's flags (+ STRATA_NAN_INJECT) -> nf_row_
+     float* h_x_ = nullptr;       float* m_x_ = nullptr;         // doorbell payload: T * n_embd
++    float* h_q4la_delta_ = nullptr; float* m_q4la_delta_ = nullptr; // [n_layers * T * 256] per-layer mapped delta
++    uint32_t* h_q4la_seq_ = nullptr; uint32_t* m_q4la_seq_ = nullptr;
++    int8_t* d_q4la_u_i8_ = nullptr; float* d_q4la_u_scale_ = nullptr; uint16_t* d_q4la_v_ = nullptr;
++    float* d_q4la_feat_ = nullptr;  float* d_q4la_uout_ = nullptr;
++    cudaStream_t q4la_stream_ = nullptr;
++    cudaEvent_t ev_q4la_fork_ = nullptr, ev_q4la_join_ = nullptr;
+     int32_t* h_ids_ = nullptr;   int32_t* m_ids_ = nullptr;     // T * k
+     float* h_w_ = nullptr;       float* m_w_ = nullptr;         // T * k
+     uint32_t* h_seq_ = nullptr;  uint32_t* m_seq_ = nullptr;
+diff --git a/engine/include/strata/kernels/bf16_gemv.hpp b/engine/include/strata/kernels/bf16_gemv.hpp
+index 19c4207..6c80407 100644
+--- a/engine/include/strata/kernels/bf16_gemv.hpp
++++ b/engine/include/strata/kernels/bf16_gemv.hpp
+@@ -67,4 +67,11 @@ bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t*
+                                    int64_t n_in, int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux,
+                                    int64_t ldy_aux, void* stream);
+ 
++/// Qwen4-Lookahead: side-stream INT8 U_L + BF16 V_L fused delta publish directly into mapped host memory.
++void q4la_run_int8_publish(const float* hc, const float* z_prev,
++                           const int8_t* u_i8, const float* u_scale, const uint16_t* v_bf16,
++                           float* feat_tmp, float* uout_tmp,
++                           float* m_delta, uint32_t* m_seq, uint32_t seq_val,
++                           int n_tok, void* stream);
++
+ }  // namespace strata::kernels
+diff --git a/engine/src/core/expert_source.cpp b/engine/src/core/expert_source.cpp
+index 3afee19..180717f 100644
+--- a/engine/src/core/expert_source.cpp
++++ b/engine/src/core/expert_source.cpp
+@@ -3549,6 +3549,10 @@ RouterLookahead::~RouterLookahead() {
+     }
+     cv_.notify_all();
+     if (thread_.joinable()) thread_.join();
++    if (q4la_.loaded) {
++        std::fprintf(stderr, "strata q4la summary: calls=%llu hc_nonzero=%llu\n",
++                     (unsigned long long) q4la_.calls.load(), (unsigned long long) q4la_.hc_nonzero_calls.load());
++    }
+ }
+ 
+ void RouterLookahead::set_foresight(ForesightSwap* fs) {
+@@ -3574,6 +3578,7 @@ bool RouterLookahead::start(std::vector<std::vector<uint16_t>> routers, int64_t
+     k_ = k < 1 ? 1 : k > (int) n_expert ? (int) n_expert : k;
+     src_ = src;
+     x_.assign((size_t) (8 * n_embd), 0.f);
++    q4la_.load_from_env((int64_t) routers_.size(), n_embd_, n_expert_);
+     thread_ = std::thread([this] {
+         strata::platform::name_this_thread("strata-lookahead");
+         strata::aux_cpus::pin_current_thread();
+@@ -3591,6 +3596,15 @@ void RouterLookahead::submit(int64_t layer, const float* x, int64_t n_tok, const
+         if (pending_) skipped_.fetch_add(1, std::memory_order_relaxed);  // superseded unstarted older layer
+         n_tok_ = std::min<int64_t>(n_tok, 8);
+         std::memcpy(x_.data(), x, (size_t) (n_tok_ * n_embd_) * sizeof(float));
++        if (q4la_.loaded && g_q4la_delta_ptr != nullptr && g_q4la_delta_dim == Qwen4LookaheadWeights::kExperts) {
++            delta_ptr_ = g_q4la_delta_ptr;
++            delta_seq_ptr_ = g_q4la_seq_ptr;
++            delta_want_ = g_q4la_seq_want;
++        } else {
++            delta_ptr_ = nullptr;
++            delta_seq_ptr_ = nullptr;
++            delta_want_ = 0;
++        }
+         layer_ = layer + 1;
+         has_res_ = host_res != nullptr;
+         if (has_res_) {   // the rows of layer + 1 .. + depth, as they are now: the table changes while this runs
+@@ -3708,6 +3722,9 @@ void RouterLookahead::run() {
+         const int32_t* host_res;   // res_: layer_'s row first (submit leaves it alone while busy_)
+         ForesightSwap* fs;
+         uint64_t sgen;
++        const float* cur_delta_ptr = nullptr;
++        const volatile uint32_t* cur_seq_ptr = nullptr;
++        uint32_t cur_want = 0;
+         {
+             std::unique_lock<std::mutex> lk(mu_);
+             cv_.wait(lk, [&] { return quit_ || pending_; });
+@@ -3717,6 +3734,7 @@ void RouterLookahead::run() {
+             layer = layer_;
+             nt = n_tok_;
+             work_x_.assign(x_.data(), x_.data() + (size_t) (nt * n_embd_));
++            cur_delta_ptr = delta_ptr_; cur_seq_ptr = delta_seq_ptr_; cur_want = delta_want_;
+             if (has_res_) {
+                 work_res_ = res_;
+                 host_res = work_res_.data();
+@@ -3768,7 +3786,21 @@ void RouterLookahead::run() {
+             }
+         }
+ #endif
+-        const int kmax = stats_on_ ? (int) std::min<int64_t>(k_ + 10, n_expert_) : k_;
++        if (dj == 0 && q4la_.loaded && cur_delta_ptr != nullptr && cur_seq_ptr != nullptr &&
++            layer >= 1 && layer < (int64_t) q4la_.layers.size() && q4la_.layers[(size_t) layer].valid) {
++            int spins = 0;
++            while (*cur_seq_ptr < cur_want && spins < 4000) {
++                ++spins;
++#if defined(__x86_64__) || defined(_M_X64)
++                __builtin_ia32_pause();
++#endif
++            }
++            if (*cur_seq_ptr >= cur_want) {
++                std::atomic_thread_fence(std::memory_order_acquire);
++                q4la_.apply_gpu_delta(layer, cur_delta_ptr, nt, logits.data());
++            }
++        }
++        const int kmax = stats_on_ ? (int) std::min<int64_t>(k_ + 10, n_expert_) : std::max(k_, 9);
+         const int ks[3] = {k_, (int) std::min<int64_t>(k_ + 4, n_expert_), kmax};
+         std::vector<uint64_t> sm;
+         if (stats_on_) sm.assign((size_t) (3 * words_), 0);
+@@ -3777,10 +3809,16 @@ void RouterLookahead::run() {
+             for (int64_t e = 0; e < n_expert_; ++e) order[(size_t) e] = (int32_t) e;
+             std::partial_sort(order.begin(), order.begin() + kmax, order.end(),
+                               [&](int32_t a, int32_t b) { return lt[(size_t) a] > lt[(size_t) b]; });
++            const bool q4_gate = (dj == 0 && q4la_.loaded && q4la_.tau > 0.0f &&
++                                  layer >= 1 && layer < (int64_t) q4la_.layers.size() &&
++                                  q4la_.layers[(size_t) layer].valid && kmax >= 9);
++            const float q4_cut = q4_gate
++                ? (0.5f * (lt[(size_t) order[7]] + lt[(size_t) order[8]]) + q4la_.layers[(size_t) layer].margin_thresh)
++                : -1e30f;
+             for (int j = 0; j < kmax; ++j) {
+                 const int64_t e = order[(size_t) j];
+                 if (host_res != nullptr && host_res[(size_t) ((layer - layer0) * n_expert_ + e)] >= 0) continue;   // on the GPU
+-                if (j < k_) {
++                if (j < k_ && (!q4_gate || lt[(size_t) e] >= q4_cut)) {
+                     const auto it = std::find(want.begin(), want.end(), e);
+                     // confidence: 1 for a token's top pick down to 1/k_ for its k_-th, the best over the window's tokens,
+                     // halved for every layer further ahead than the next (a deeper guess is less often right)
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index 309004e..f78f17a 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -44,6 +44,7 @@
+ #include "strata/kernels/cpu/hadamard.hpp"
+ #include "strata/kernels/bf16_gemv.hpp"
+ #include "strata/kernels/native_router.hpp"
++#include "strata/core/qwen4_lookahead_strata.hpp"
+ #ifdef STRATA_Q4_OPT
+ #include "strata/core/q4_opt.hpp"
+ #endif
+@@ -800,6 +801,7 @@ Verifier::~Verifier() {
+     }
+     if (cs_) cudaStreamSynchronize(cs_);
+     if (sh_cs_) cudaStreamSynchronize(sh_cs_);
++    if (q4la_stream_) cudaStreamSynchronize(q4la_stream_);
+ #ifdef STRATA_WITH_LOOP
+     if (bypass_loaded_) select_loop_bypass(false);
+ #endif
+@@ -850,6 +852,9 @@ Verifier::~Verifier() {
+     if (slot_hist_d_) cudaFree(slot_hist_d_);
+     if (cs_ && cs_ != ext_stream_) cudaStreamDestroy(cs_);   // set_stream: the stage's stream, shared, not ours
+     if (sh_cs_) cudaStreamDestroy(sh_cs_);
++    if (ev_q4la_fork_) cudaEventDestroy(ev_q4la_fork_);
++    if (ev_q4la_join_) cudaEventDestroy(ev_q4la_join_);
++    if (q4la_stream_) cudaStreamDestroy(q4la_stream_);
+     if (copy_) { cudaStreamSynchronize(copy_); cudaStreamDestroy(copy_); }
+     if (side_) cudaStreamDestroy(side_);
+     if (side2_) cudaStreamDestroy(side2_);
+@@ -869,7 +874,12 @@ Verifier::~Verifier() {
+     if (arena_) cudaFree(arena_);
+     if (mk_counters_) cudaFree(mk_counters_);
+     if (hcount_d_) cudaFree(hcount_d_);
+-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_w_, h_seq_, h_flag_, h_ymiss_,
++    if (d_q4la_u_i8_) cudaFree(d_q4la_u_i8_);
++    if (d_q4la_u_scale_) cudaFree(d_q4la_u_scale_);
++    if (d_q4la_v_) cudaFree(d_q4la_v_);
++    if (d_q4la_feat_) cudaFree(d_q4la_feat_);
++    if (d_q4la_uout_) cudaFree(d_q4la_uout_);
++    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_q4la_delta_, h_q4la_seq_, h_ids_, h_w_, h_seq_, h_flag_, h_ymiss_,
+ #ifdef STRATA_WITH_LOOP
+                      h_flagA_, h_plan_, h_flagB_, h_plan_err_, h_nf_, herr_h_, hdrop_h_, h_bal_, h_mk_stall_, h_cd_omega_};
+ #else
+@@ -1124,6 +1134,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+               mapped((size_t) strata::kernels::kVerifyLongT * strata::kernels::kNonfiniteBlocks * 4, (void**) &h_nf_,
+                      (void**) &m_nf_) &&
+               mapped(T * N * 4, (void**) &h_x_, (void**) &m_x_) &&
++              mapped((size_t) g.n_layers * (size_t) T * 256 * 4, (void**) &h_q4la_delta_, (void**) &m_q4la_delta_) &&
++              mapped(64, (void**) &h_q4la_seq_, (void**) &m_q4la_seq_) &&
+               mapped(T * K * 4, (void**) &h_ids_, (void**) &m_ids_) &&
+               mapped(T * K * 4, (void**) &h_w_, (void**) &m_w_) &&
+               mapped(64, (void**) &h_seq_, (void**) &m_seq_) &&
+@@ -1141,6 +1153,47 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+     }
+ #endif
+     if (!ok) { err = "verify: mapped staging allocation failed " + strata::core::pin_exhausted_hint(); return false; }
++    {
++        strata::core::Qwen4LookaheadWeights q4w;
++        if (g.n_embd == 2048 && g.n_expert == 256 && g.hc == 4 &&
++            q4w.load_from_env(g.n_layers, g.n_embd, g.n_expert)) {
++            const size_t n_pred = (size_t) (g.n_layers - 1);
++            const size_t u_elems = (size_t) 64 * 8448;
++            const size_t v_elems = (size_t) 256 * 64;
++            std::vector<int8_t> host_u(n_pred * u_elems, 0);
++            std::vector<float> host_sc(n_pred * 64, 1.0f);
++            std::vector<uint16_t> host_v(n_pred * v_elems, 0);
++            for (size_t li = 1; li < (size_t) g.n_layers; ++li) {
++                if (q4w.layers[li].valid) {
++                    std::memcpy(host_u.data() + (li - 1) * u_elems, q4w.layers[li].u_i8.data(), u_elems);
++                    std::memcpy(host_sc.data() + (li - 1) * 64, q4w.layers[li].u_scale.data(), 64 * sizeof(float));
++                    std::memcpy(host_v.data() + (li - 1) * v_elems, q4w.layers[li].v_bf16.data(), v_elems * 2);
++                }
++            }
++            bool qok = cudaStreamCreateWithFlags(&q4la_stream_, cudaStreamNonBlocking) == cudaSuccess &&
++                       cudaEventCreateWithFlags(&ev_q4la_fork_, cudaEventDisableTiming) == cudaSuccess &&
++                       cudaEventCreateWithFlags(&ev_q4la_join_, cudaEventDisableTiming) == cudaSuccess &&
++                       cudaMalloc(&d_q4la_u_i8_, host_u.size()) == cudaSuccess &&
++                       cudaMalloc(&d_q4la_u_scale_, host_sc.size() * sizeof(float)) == cudaSuccess &&
++                       cudaMalloc(&d_q4la_v_, host_v.size() * 2) == cudaSuccess &&
++                       cudaMalloc(&d_q4la_feat_, (size_t) T * 8448 * sizeof(float)) == cudaSuccess &&
++                       cudaMalloc(&d_q4la_uout_, (size_t) T * 64 * sizeof(float)) == cudaSuccess &&
++                       cudaMemcpy(d_q4la_u_i8_, host_u.data(), host_u.size(), cudaMemcpyHostToDevice) == cudaSuccess &&
++                       cudaMemcpy(d_q4la_u_scale_, host_sc.data(), host_sc.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess &&
++                       cudaMemcpy(d_q4la_v_, host_v.data(), host_v.size() * 2, cudaMemcpyHostToDevice) == cudaSuccess;
++            if (!qok) {
++                if (d_q4la_u_i8_) { cudaFree(d_q4la_u_i8_); d_q4la_u_i8_ = nullptr; }
++                if (d_q4la_u_scale_) { cudaFree(d_q4la_u_scale_); d_q4la_u_scale_ = nullptr; }
++                if (d_q4la_v_) { cudaFree(d_q4la_v_); d_q4la_v_ = nullptr; }
++                if (d_q4la_feat_) { cudaFree(d_q4la_feat_); d_q4la_feat_ = nullptr; }
++                if (d_q4la_uout_) { cudaFree(d_q4la_uout_); d_q4la_uout_ = nullptr; }
++                std::fprintf(stderr, "strata q4la: GPU INT8 side-stream init failed\n");
++            } else {
++                std::fprintf(stderr, "strata q4la: uploaded %.2f MiB INT8 U + BF16 V on async side stream (0 us doorbell tax)\n",
++                             (double) (host_u.size() + host_v.size() * 2) / (1024.0 * 1024.0));
++            }
++        }
++    }
+     if (h_mk_stall_ != nullptr) *h_mk_stall_ = 0u;
+     if (g_megakernel() && mk_counters_ == nullptr) mk_counters_ = strata::kernels::mk_counters_alloc();
+     // DFlash2 taps: set_taps (the drafter) or STRATA_TAP_FILE (the research dump); off, and nothing is allocated or captured, otherwise
+@@ -3158,6 +3211,28 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                 cudaEventRecord(ev_fork_, cs);
+                 cudaStreamWaitEvent(sh_cs_, ev_fork_, 0);
+             }
++            if (d_q4la_u_i8_ != nullptr && m_q4la_delta_ != nullptr && m_q4la_seq_ != nullptr &&
++                q4la_stream_ != nullptr && l + 1 < g.n_layers && n >= 1 &&
++                n <= STRATA_VERIFY_MAX_T && NE == 256 && HC == 4 && N == 2048) {
++                cudaEventRecord(ev_q4la_fork_, cs);
++                cudaStreamWaitEvent(q4la_stream_, ev_q4la_fork_, 0);
++#ifdef STRATA_WITH_LOOP
++                const uint32_t q4_seq = (uint32_t) ((int64_t) sidx * G + grp + 1);
++#else
++                const uint32_t q4_seq = (uint32_t) ((l - lb_) * G + grp + 1);
++#endif
++                const size_t li = (size_t) l;
++                strata::kernels::q4la_run_int8_publish(
++                    Rt(tb), logits_ + tb * NE,
++                    d_q4la_u_i8_ + li * (size_t) (64 * 8448),
++                    d_q4la_u_scale_ + li * 64,
++                    d_q4la_v_ + li * (size_t) (256 * 64),
++                    d_q4la_feat_ + (size_t) tb * 8448,
++                    d_q4la_uout_ + (size_t) tb * 64,
++                    m_q4la_delta_ + ((size_t) l * (size_t) max_t_ + (size_t) tb) * 256,
++                    m_q4la_seq_, q4_seq, n, q4la_stream_);
++                cudaEventRecord(ev_q4la_join_, q4la_stream_);
++            }
+         }
+         stamp(l, 17, grp);
+         bool qdedup = false;   // STRATA_VERIFY_QDEDUP took effect: the experts' q8_1 image of xm is already made
+@@ -3419,6 +3494,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+         if (sh_stream_on() && !prof_on_ && sh_cs_ != nullptr && ev_fork_ != nullptr && ev_join_ != nullptr) {
+             cudaStreamWaitEvent(cs, ev_join_, 0);
+         }
++        if (d_q4la_u_i8_ != nullptr && m_q4la_delta_ != nullptr && m_q4la_seq_ != nullptr &&
++            q4la_stream_ != nullptr && !ar_on() && l + 1 < g.n_layers && n >= 1 &&
++            n <= STRATA_VERIFY_MAX_T && NE == 256 && HC == 4 && N == 2048) {
++            cudaStreamWaitEvent(cs, ev_q4la_join_, 0);
++        }
+         strata::dispatch::notef("combine layer: kind %ld (0 per-token, 1 multi, 2 multi+hits, 3 multi+hits gated)", (long) (sg_gated_[grp] ? 3 : hits_in_combine ? 2 : (dec_batch && n > 1 && native_moe_combine_enabled()) ? 1 : 0));
+         if (sg_gated_[grp]) {   // STRATA_LFUSE: the shared expert's gate was not applied: the combine applies it (all rows are hits)
+             try {
+@@ -4197,6 +4277,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
+     }
+ #endif
+     *(volatile uint32_t*) h_seq_ = 0;
++    if (h_q4la_seq_ != nullptr) *(volatile uint32_t*) h_q4la_seq_ = 0;
+     *(volatile uint32_t*) h_flag_ = 0;
+     *(volatile uint32_t*) h_flagA_ = 0;
+     *(volatile uint32_t*) h_flagB_ = 0;
+@@ -4756,9 +4837,17 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
+         const int tb = gtb[grp], n = gte[grp] - gtb[grp];
+         progress_at("verify window: the CPU experts of layer", l);
+         if (remote_opt_) remote_opt_->begin(h_w_ + (size_t) tb * ss.k, tb, n);
+-        if (pool != nullptr)
++        if (pool != nullptr) {
++            strata::core::g_q4la_delta_ptr = (d_q4la_u_i8_ != nullptr && h_q4la_delta_ != nullptr)
++                ? (h_q4la_delta_ + ((size_t) l * (size_t) max_t_ + (size_t) tb) * 256) : nullptr;
++            strata::core::g_q4la_delta_dim = 256;
++            strata::core::g_q4la_seq_ptr = h_q4la_seq_;
++            strata::core::g_q4la_seq_want = want;
+             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
+                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
++            strata::core::g_q4la_delta_ptr = nullptr;
++            strata::core::g_q4la_seq_ptr = nullptr;
++        }
+         if (remote_opt_) remote_opt_->end();
+         VDBG("layer %lld served\n", (long long) l);
+         if (g_trace) trace_ev(*(volatile uint32_t*) h_flagA_ == want ? "SERVED" : "SERVED-NO-PLAN-YET", k, l,
+@@ -6107,6 +6196,7 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
+             c[2 + j] = j < t - first ? (int32_t) pos[first + j] : -1;
+     }
+     *(volatile uint32_t*) h_seq_ = 0;
++    if (h_q4la_seq_ != nullptr) *(volatile uint32_t*) h_q4la_seq_ = 0;
+     *(volatile uint32_t*) h_flag_ = 0;
+     *(volatile uint32_t*) h_flagA_ = 0;
+     *(volatile uint32_t*) h_flagB_ = 0;
+@@ -6234,7 +6324,16 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
+         // The recorded graph consumes the helper mask and weighted sum just as
+         // the solo graph does. Reset both and supply this layer's routing weights.
+         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
+-        if (pool != nullptr) pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, l);
++        if (pool != nullptr) {
++            strata::core::g_q4la_delta_ptr = (d_q4la_u_i8_ != nullptr && h_q4la_delta_ != nullptr)
++                ? (h_q4la_delta_ + ((size_t) l * (size_t) max_t_) * 256) : nullptr;
++            strata::core::g_q4la_delta_dim = 256;
++            strata::core::g_q4la_seq_ptr = h_q4la_seq_;
++            strata::core::g_q4la_seq_want = want;
++            pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, l);
++            strata::core::g_q4la_delta_ptr = nullptr;
++            strata::core::g_q4la_seq_ptr = nullptr;
++        }
+         if (remote_opt_) remote_opt_->end();
+         progress_tick();
+         std::atomic_thread_fence(std::memory_order_seq_cst);
+@@ -6456,7 +6555,16 @@ int Verifier::batch_serve(PoolMultiFn pool, void* user) {
+         cur_layer_ = want - 1;
+         set_plan_slot(0);
+         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
+-        if (pool != nullptr) pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, lb_ + k);
++        if (pool != nullptr) {
++            strata::core::g_q4la_delta_ptr = (d_q4la_u_i8_ != nullptr && h_q4la_delta_ != nullptr)
++                ? (h_q4la_delta_ + ((size_t) (lb_ + k) * (size_t) max_t_) * 256) : nullptr;
++            strata::core::g_q4la_delta_dim = 256;
++            strata::core::g_q4la_seq_ptr = h_q4la_seq_;
++            strata::core::g_q4la_seq_want = want;
++            pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, lb_ + k);
++            strata::core::g_q4la_delta_ptr = nullptr;
++            strata::core::g_q4la_seq_ptr = nullptr;
++        }
+         if (remote_opt_) remote_opt_->end();
+         progress_tick();
+         std::atomic_thread_fence(std::memory_order_seq_cst);
+@@ -6867,9 +6975,17 @@ int Verifier::service(PoolMultiFn pool, void* user, std::string& err) {
+         sink_.peer_signals_flag = false;
+         const int tb = gtb[grp], n = gte[grp] - gtb[grp];
+         progress_at("verify window (pipelined): the CPU experts of layer", l);
+-        if (pool != nullptr)
++        if (pool != nullptr) {
++            strata::core::g_q4la_delta_ptr = (d_q4la_u_i8_ != nullptr && h_q4la_delta_ != nullptr)
++                ? (h_q4la_delta_ + ((size_t) l * (size_t) max_t_ + (size_t) tb) * 256) : nullptr;
++            strata::core::g_q4la_delta_dim = 256;
++            strata::core::g_q4la_seq_ptr = h_q4la_seq_;
++            strata::core::g_q4la_seq_want = want;
+             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
+                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
++            strata::core::g_q4la_delta_ptr = nullptr;
++            strata::core::g_q4la_seq_ptr = nullptr;
++        }
+         if (g_trace) trace_ev(*(volatile uint32_t*) h_flagA_ == want ? "SERVED" : "SERVED-NO-PLAN-YET", fl_k_, l,
+                               (int64_t) ms_since(b));
+         progress_tick();
+diff --git a/engine/src/kernels/cuda/bf16_gemv.cu b/engine/src/kernels/cuda/bf16_gemv.cu
+index a40f6f8..faf2e62 100644
+--- a/engine/src/kernels/cuda/bf16_gemv.cu
++++ b/engine/src/kernels/cuda/bf16_gemv.cu
+@@ -186,4 +186,124 @@ void bf16_gemv_split(const uint16_t* x, const uint16_t* w, float* y, int64_t n_i
+     finish(stream, "bf16_gemv_split");
+ }
+ 
++
++namespace {
++
++__global__ void q4la_build_feat_kernel(const float* __restrict__ hc, const float* __restrict__ z_prev,
++                                       float* __restrict__ feat_out) {
++    const int t = (int) blockIdx.y;
++    const int blk = (int) blockIdx.x;
++    const int tid = (int) threadIdx.x;
++    __shared__ float sdata[256];
++    if (blk < 4) {
++        const float* src = hc + (size_t) t * 8192 + (size_t) blk * 2048;
++        float* dst = feat_out + (size_t) t * 8448 + (size_t) blk * 2048;
++        float ss = 0.0f;
++#pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            const float v = src[tid + k * 256];
++            ss += v * v;
++        }
++        sdata[tid] = ss;
++        __syncthreads();
++        for (int s = 128; s > 0; s >>= 1) {
++            if (tid < s) sdata[tid] += sdata[tid + s];
++            __syncthreads();
++        }
++        const float inv = rsqrtf(sdata[0] * (1.0f / 2048.0f) + 1e-6f);
++#pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            dst[tid + k * 256] = src[tid + k * 256] * inv;
++        }
++    } else {
++        const float* zp = z_prev + (size_t) t * 256;
++        float* fz = feat_out + (size_t) t * 8448 + 8192;
++        const float v = zp[tid];
++        sdata[tid] = v;
++        __syncthreads();
++        for (int s = 128; s > 0; s >>= 1) {
++            if (tid < s) sdata[tid] += sdata[tid + s];
++            __syncthreads();
++        }
++        const float mu = sdata[0] * (1.0f / 256.0f);
++        __syncthreads();
++        const float dv = v - mu;
++        sdata[tid] = dv * dv;
++        __syncthreads();
++        for (int s = 128; s > 0; s >>= 1) {
++            if (tid < s) sdata[tid] += sdata[tid + s];
++            __syncthreads();
++        }
++        const float inv = rsqrtf(sdata[0] * (1.0f / 256.0f) + 1e-5f);
++        fz[tid] = dv * inv;
++    }
++}
++
++__global__ void q4la_u_int8_gemv_kernel(const float* __restrict__ feat, const int8_t* __restrict__ u_i8,
++                                        const float* __restrict__ u_scale, float* __restrict__ uout) {
++    const int r = (int) blockIdx.x;    // 0..63
++    const int t = (int) blockIdx.y;    // 0..n_tok-1
++    const int tid = (int) threadIdx.x; // 0..255
++    const float4* f4 = reinterpret_cast<const float4*>(feat + (size_t) t * 8448);
++    const char4* u4 = reinterpret_cast<const char4*>(u_i8 + (size_t) r * 8448);
++    float acc = 0.0f;
++    for (int i = tid; i < 2112; i += 256) {
++        const float4 fv = f4[i];
++        const char4 qv = u4[i];
++        acc = fmaf(fv.x, (float) qv.x, acc);
++        acc = fmaf(fv.y, (float) qv.y, acc);
++        acc = fmaf(fv.z, (float) qv.z, acc);
++        acc = fmaf(fv.w, (float) qv.w, acc);
++    }
++    __shared__ float sdata[256];
++    sdata[tid] = acc;
++    __syncthreads();
++    for (int s = 128; s > 0; s >>= 1) {
++        if (tid < s) sdata[tid] += sdata[tid + s];
++        __syncthreads();
++    }
++    if (tid == 0) {
++        uout[t * 64 + r] = sdata[0] * u_scale[r];
++    }
++}
++
++__global__ void q4la_v_publish_kernel(const float* __restrict__ uout, const uint16_t* __restrict__ v_bf16,
++                                      float* __restrict__ m_delta, uint32_t* __restrict__ m_seq,
++                                      uint32_t seq_val, int n_tok) {
++    const int e = (int) threadIdx.x;   // 0..255
++    const uint16_t* v_row = v_bf16 + (size_t) e * 64;
++    __shared__ float su[64];
++    for (int t = 0; t < n_tok; ++t) {
++        if (e < 64) su[e] = uout[t * 64 + e];
++        __syncthreads();
++        float acc = 0.0f;
++#pragma unroll 8
++        for (int k = 0; k < 64; ++k) {
++            const float vf = __int_as_float((int) ((uint32_t) v_row[k] << 16));
++            acc = fmaf(vf, su[k], acc);
++        }
++        m_delta[t * 256 + e] = acc;
++        __syncthreads();
++    }
++    if (e == 0) {
++        __threadfence_system();
++        *m_seq = seq_val;
++    }
++}
++
++}  // namespace
++
++void q4la_run_int8_publish(const float* hc, const float* z_prev,
++                           const int8_t* u_i8, const float* u_scale, const uint16_t* v_bf16,
++                           float* feat_tmp, float* uout_tmp,
++                           float* m_delta, uint32_t* m_seq, uint32_t seq_val,
++                           int n_tok, void* stream) {
++    if (n_tok <= 0) return;
++    cudaStream_t st = (cudaStream_t) stream;
++    q4la_build_feat_kernel<<<dim3(5, (unsigned) n_tok), 256, 0, st>>>(hc, z_prev, feat_tmp);
++    q4la_u_int8_gemv_kernel<<<dim3(64, (unsigned) n_tok), 256, 0, st>>>(feat_tmp, u_i8, u_scale, uout_tmp);
++    q4la_v_publish_kernel<<<1, 256, 0, st>>>(uout_tmp, v_bf16, m_delta, m_seq, seq_val, n_tok);
++    finish(stream, "q4la_run_int8_publish");
++}
++
+ }  // namespace strata::kernels
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index d8fcd1e..263ed49 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -15426,8 +15426,13 @@ int main(int argc, char** argv) {
+         struct FsDetach {
+             strata::core::RouterLookahead* la;
+             strata::core::FileExpertSource* src;
+-            ~FsDetach() { la->set_foresight(nullptr); src->set_foresight_swap(nullptr); }
+-        } fs_detach{&lookahead, &src};
++            strata::core::ForesightSwap* fs_rep = nullptr;
++            ~FsDetach() {
++                la->set_foresight(nullptr);
++                src->set_foresight_swap(nullptr);
++                if (fs_rep) std::fprintf(stderr, "strata serve: foresight final: %s\n", fs_rep->report().c_str());
++            }
++        } fs_detach{&lookahead, &src, fs_swap.get()};
+         // 0.2.10 (BW-MEASURE E26): PcieAuto starts from the pool size instead of the link-only 0.55 (0.15 on gfx12), so the first answers after a launch
+         // do not run ~50 windows at a share the machine does not want.  The pool's expert-byte rate R is assumed to be min(65, 4.0 GB/s per worker)
+         // (measured: 31-35 GB/s at 6-8 workers, 47-52 at 12, 55-60 at 16-30, 73-75 at 32) and the share is the refinement's own formula, link / (link +

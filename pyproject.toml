@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qwen4-lookahead"
+version = "1.0.0"
+description = "Universal 41.46 MB cross-layer 4-stream HyperConnection MoE expert lookahead router & multi-backend offloading accelerator for Qwen/Qwen4-35B-A3B (oMLX, Strata, SGLang, PyTorch/CUDA)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+keywords = ["qwen4", "moe", "mixture-of-experts", "lookahead", "prefetch", "mlx", "omlx", "strata", "sglang", "cuda", "offloading"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.24",
+    "safetensors>=0.4",
+]
+
+[project.optional-dependencies]
+mlx = [
+    "mlx>=0.30",
+    "mlx-lm",
+]
+cuda = [
+    "torch>=2.4",
+    "transformers>=4.52",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/eatingDream/qwen4-lookahead"
+Repository = "https://github.com/eatingDream/qwen4-lookahead"
+
+[project.scripts]
+qwen4-lookahead = "qwen4_lookahead.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["qwen4_lookahead*", "integrations*"]
