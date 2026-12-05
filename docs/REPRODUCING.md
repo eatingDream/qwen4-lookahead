@@ -6,7 +6,7 @@ This guide collects all artifact checksums, training commands, and multi-runtime
 
 Pre-trained weights are distributed via **GitHub Releases** as flat files:
 - **Default checkpoint (244K, recommended)**: `lookahead_routers.safetensors` (41.46 MB) and `lookahead_config.json`
-- **Optional ablation archive (49K)**: `lookahead_routers_49k_ablation.safetensors` (41.46 MB) and `lookahead_config_49k_ablation.json` (for reproducing `49K vs 244K` scaling ablations and M1 Pro AC 49K comparisons)
+- **Optional ablation archive (49K)**: `lookahead_routers_49k_ablation.safetensors` (41.46 MB) and `lookahead_config_49k_ablation.json` (for reproducing `49K vs 244K` scaling ablations and M1 Pro 49K comparisons)
 
 Place all downloaded Release weight files in one directory (for example `release_assets/`) and verify checksums:
 

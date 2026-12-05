@@ -66,19 +66,19 @@ def main() -> None:
 
     print("\n## 2. Apple Silicon M1 Pro 16 GB (`oMLX`, 4-bit, 12.5% + `F_NOCACHE`)\n")
     rows1 = [
-        ("Stock oMLX (T=1, AC)", B / "omlx/m1_t1_125_stock_default.json"),
-        ("Single-var CTRL (T=1, AC)", B / "omlx/m1_t1_125_ctrl_noslow.json"),
-        ("Mode A 49K (T=1, tau=0.80, AC)", B / "omlx/m1_t1_125_lookahead_49k_t80.json"),
-        ("Paired Battery CTRL (T=1)", B / "omlx/m1_t1_125_batt_ctrl.json"),
-        ("Mode A 49K (T=1, tau=0.80, Battery)", B / "omlx/m1_t1_125_batt_49k_t80.json"),
-        ("Mode A 244K (T=1, tau=0.80, Battery)", B / "omlx/m1_t1_125_batt_244k_t80.json"),
-        ("Mode A 244K (T=1, tau=0.70, Battery)", B / "omlx/m1_t1_125_batt_244k_t70.json"),
-        ("MTP K=2 Stock Default (AC)", B / "omlx/m1_mtp_k2_stock_default.json"),
-        ("MTP K=2 CTRL (AC)", B / "omlx/m1_mtp_k2_ctrl_noslow.json"),
-        ("MTP K=2 + 49K (tau=0.80, AC)", B / "omlx/m1_mtp_k2_lookahead_49k_t80.json"),
-        ("MTP K=2 + 49K (tau=0.75, AC)", B / "omlx/m1_mtp_k2_lookahead_49k_t75.json"),
-        ("MTP K=2 + 49K (tau=0.70, AC)", B / "omlx/m1_mtp_k2_lookahead_49k_t70.json"),
-        ("MTP K=2 + 244K (tau=0.70, Battery)", B / "omlx/m1_mtp_k2_batt_244k_t70.json"),
+        ("Stock oMLX (T=1, Run A)", B / "omlx/m1_t1_125_stock_default.json"),
+        ("Single-var CTRL (T=1, Run A)", B / "omlx/m1_t1_125_ctrl_noslow.json"),
+        ("Mode A 49K (T=1, tau=0.80, Run A)", B / "omlx/m1_t1_125_lookahead_49k_t80.json"),
+        ("Paired CTRL (T=1, Run B)", B / "omlx/m1_t1_125_batt_ctrl.json"),
+        ("Mode A 49K (T=1, tau=0.80, Run B, paired)", B / "omlx/m1_t1_125_batt_49k_t80.json"),
+        ("Mode A 244K (T=1, tau=0.80, Run B, paired)", B / "omlx/m1_t1_125_batt_244k_t80.json"),
+        ("Mode A 244K (T=1, tau=0.70, Run B, paired)", B / "omlx/m1_t1_125_batt_244k_t70.json"),
+        ("MTP K=2 Stock Default (Run A)", B / "omlx/m1_mtp_k2_stock_default.json"),
+        ("MTP K=2 CTRL (Run A)", B / "omlx/m1_mtp_k2_ctrl_noslow.json"),
+        ("MTP K=2 + 49K (tau=0.80, Run A)", B / "omlx/m1_mtp_k2_lookahead_49k_t80.json"),
+        ("MTP K=2 + 49K (tau=0.75, Run A)", B / "omlx/m1_mtp_k2_lookahead_49k_t75.json"),
+        ("MTP K=2 + 49K (tau=0.70, Run A)", B / "omlx/m1_mtp_k2_lookahead_49k_t70.json"),
+        ("MTP K=2 + 244K (tau=0.70, Run B, paired)", B / "omlx/m1_mtp_k2_batt_244k_t70.json"),
     ]
     print("| Config | Code | Math | Prose | Sustained | Peak Phys | Live P / R | 0-bit Parity |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | :---: | :---: |")

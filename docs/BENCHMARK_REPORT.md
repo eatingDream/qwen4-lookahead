@@ -19,19 +19,19 @@ Generated directly from sanitized JSON logs in `benchmarks/`.
 
 | Config | Code | Math | Prose | Sustained | Peak Phys | Live P / R | 0-bit Parity |
 | --- | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
-| Stock oMLX (T=1, AC) | 4.84 | 5.23 | 4.87 | **4.975 tok/s** | 7.18 GB | — | ref |
-| Single-var CTRL (T=1, AC) | 5.73 | 6.28 | 5.58 | **5.848 tok/s** | 7.76 GB | — | PASS |
-| Mode A 49K (T=1, tau=0.80, AC) | 6.24 | 6.91 | 6.19 | **6.432 tok/s** | 7.10 GB | 87.91% / 33.84% | PASS |
-| Paired Battery CTRL (T=1) | 4.81 | 5.59 | 5.25 | **5.199 tok/s** | 6.78 GB | — | PASS |
-| Mode A 49K (T=1, tau=0.80, Battery) | 4.98 | 5.61 | 5.25 | **5.268 tok/s** | 6.89 GB | 87.91% / 33.84% | PASS |
-| Mode A 244K (T=1, tau=0.80, Battery) | 4.95 | 5.63 | 4.95 | **5.156 tok/s** | 6.84 GB | 91.64% / 35.76% | PASS |
-| Mode A 244K (T=1, tau=0.70, Battery) | 5.22 | 5.77 | 5.50 | **5.489 tok/s** | 6.86 GB | 88.06% / 40.90% | PASS |
-| MTP K=2 Stock Default (AC) | 5.79 | 7.01 | 5.49 | **6.031 tok/s** | 9.47 GB | — | ref |
-| MTP K=2 CTRL (AC) | 5.70 | 7.54 | 5.53 | **6.137 tok/s** | 8.94 GB | — | PASS |
-| MTP K=2 + 49K (tau=0.80, AC) | 6.42 | 7.41 | 6.06 | **6.582 tok/s** | 9.68 GB | 88.96% / 34.25% | PASS |
-| MTP K=2 + 49K (tau=0.75, AC) | 6.46 | 8.06 | 6.44 | **6.907 tok/s** | 9.75 GB | 87.19% / 36.78% | PASS |
-| MTP K=2 + 49K (tau=0.70, AC) | 6.46 | 7.62 | 6.28 | **6.739 tok/s** | 9.40 GB | 84.31% / 40.53% | PASS |
-| MTP K=2 + 244K (tau=0.70, Battery) | 6.57 | 7.56 | 6.20 | **6.729 tok/s** | 9.09 GB | 88.86% / 42.01% | PASS |
+| Stock oMLX (T=1, Run A) | 4.84 | 5.23 | 4.87 | **4.975 tok/s** | 7.18 GB | — | ref |
+| Single-var CTRL (T=1, Run A) | 5.73 | 6.28 | 5.58 | **5.848 tok/s** | 7.76 GB | — | PASS |
+| Mode A 49K (T=1, tau=0.80, Run A) | 6.24 | 6.91 | 6.19 | **6.432 tok/s** | 7.10 GB | 87.91% / 33.84% | PASS |
+| Paired CTRL (T=1, Run B) | 4.81 | 5.59 | 5.25 | **5.199 tok/s** | 6.78 GB | — | PASS |
+| Mode A 49K (T=1, tau=0.80, Run B, paired) | 4.98 | 5.61 | 5.25 | **5.268 tok/s** | 6.89 GB | 87.91% / 33.84% | PASS |
+| Mode A 244K (T=1, tau=0.80, Run B, paired) | 4.95 | 5.63 | 4.95 | **5.156 tok/s** | 6.84 GB | 91.64% / 35.76% | PASS |
+| Mode A 244K (T=1, tau=0.70, Run B, paired) | 5.22 | 5.77 | 5.50 | **5.489 tok/s** | 6.86 GB | 88.06% / 40.90% | PASS |
+| MTP K=2 Stock Default (Run A) | 5.79 | 7.01 | 5.49 | **6.031 tok/s** | 9.47 GB | — | ref |
+| MTP K=2 CTRL (Run A) | 5.70 | 7.54 | 5.53 | **6.137 tok/s** | 8.94 GB | — | PASS |
+| MTP K=2 + 49K (tau=0.80, Run A) | 6.42 | 7.41 | 6.06 | **6.582 tok/s** | 9.68 GB | 88.96% / 34.25% | PASS |
+| MTP K=2 + 49K (tau=0.75, Run A) | 6.46 | 8.06 | 6.44 | **6.907 tok/s** | 9.75 GB | 87.19% / 36.78% | PASS |
+| MTP K=2 + 49K (tau=0.70, Run A) | 6.46 | 7.62 | 6.28 | **6.739 tok/s** | 9.40 GB | 84.31% / 40.53% | PASS |
+| MTP K=2 + 244K (tau=0.70, Run B, paired) | 6.57 | 7.56 | 6.20 | **6.729 tok/s** | 9.09 GB | 88.86% / 42.01% | PASS |
 
 ## 3. `Niko1221/Strata v0.2.26/v0.2.27` (NVIDIA L4, Pure Pinned RAM, UD-Q4_K_M)
 

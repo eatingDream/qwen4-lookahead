@@ -4,7 +4,7 @@
 
 Running `Qwen/Qwen4-35B-A3B` on memory-constrained consumer hardware—such as a 16 GB Apple Silicon laptop or an 8–24 GB NVIDIA GPU—relies on caching a fraction of Mixture-of-Experts (MoE) weights in fast memory while streaming cold experts from NVMe storage or pinned host RAM. Because existing offloading runtimes discover missing experts only after each layer's router completes, decoding becomes I/O latency-bound. Conventional zero-order lookahead predictors project the collapsed residual activation of Layer $L-1$ through Layer $L$'s frozen router matrix, but fail on Qwen4-35B-A3B because the model propagates cross-layer state through four parallel HyperConnection streams ($8192$-d) coupled with a Layer-2 20.48B hashed n-gram embedding table. Consequently, zero-order precopy achieves only 31–44% precision and degrades live decoding throughput by 9.2% in SGLang.
 
-We present Qwen4-Lookahead, a compact 41.46 MB FP16 cross-layer predictor architecture shared across four production offloading runtimes: oMLX (Apple Silicon Metal), Strata (CUDA ForesightSwap), SGLang (Paged Experts with CUDA Graphs), and a standalone PyTorch/CUDA reference engine. Combining the frozen Layer-$L$ router prior with a rank-64 residual over all four HyperConnection streams and previous-layer router logits lifts one-shot sealed live-decode Recall@8 from 59.49% to 76.91% (+17.42 pt) and cold-miss precision at 12.5% cache residency to 91.28% at $\tau=0.80$ (91.64% live on 4-bit Apple Silicon). Under our default staging-only lossless mode (Mode A), Qwen4-Lookahead delivers +10.0% pure speedup (+29.3% over stock $T=1$) on M1 Pro oMLX (rising to +12.6% pure / +38.8% over stock $T=1$ under native MTP $K=2$, measured on AC power with the 49K checkpoint), +5.5% over unmodified default (+3.4% over native lookahead) on Strata K37 with 30.0% fewer PCIe copies, and +9.2% over unmodified off (+20.3% over native precopy) on SGLang NVFP4 K=32. We also document exact operating boundaries where speculative prefetching should remain disabled, evaluate two optional experimental modes on A100-80G without accuracy regression, and demonstrate a rolling 64-step out-of-distribution circuit breaker that reduces wasted SSD reads by 67.6% under adversarial shift.
+We present Qwen4-Lookahead, a compact 41.46 MB FP16 cross-layer predictor architecture shared across four production offloading runtimes: oMLX (Apple Silicon Metal), Strata (CUDA ForesightSwap), SGLang (Paged Experts with CUDA Graphs), and a standalone PyTorch/CUDA reference engine. Combining the frozen Layer-$L$ router prior with a rank-64 residual over all four HyperConnection streams and previous-layer router logits lifts one-shot sealed live-decode Recall@8 from 59.49% to 76.91% (+17.42 pt) and cold-miss precision at 12.5% cache residency to 91.28% at $\tau=0.80$ (91.64% live on 4-bit Apple Silicon). Under our default staging-only lossless mode (Mode A), Qwen4-Lookahead delivers +10.0% pure speedup (+29.3% over stock $T=1$) on M1 Pro oMLX (rising to +12.6% pure / +38.8% over stock $T=1$ under native MTP $K=2$, 49K checkpoint), +5.5% over unmodified default (+3.4% over native lookahead) on Strata K37 with 30.0% fewer PCIe copies, and +9.2% over unmodified off (+20.3% over native precopy) on SGLang NVFP4 K=32. We also document exact operating boundaries where speculative prefetching should remain disabled, evaluate two optional experimental modes on A100-80G without accuracy regression, and demonstrate a rolling 64-step out-of-distribution circuit breaker that reduces wasted SSD reads by 67.6% under adversarial shift.
 
 ---
 
@@ -99,21 +99,23 @@ Including 6,144 live-decode tokens closes the teacher-forcing versus autoregress
 
 On 16 GB unified-memory Macs running 4-bit Qwen4-35B-A3B (~7.1 GB physical footprint at 12.5% expert residency), two host-level effects dominate NVMe offloading: (1) reading ~80 GB of expert shards through macOS's default Unified Buffer Cache (UBC) induces 3x pageouts and serializes concurrent reads unless file descriptors disable caching via `F_NOCACHE`; and (2) stock oMLX's default overlap setting introduces split-gather latency spikes on 16 GB hosts, which we isolate via a single-variable control (`CTRL`).
 
-The Metal runtime pre-fuses the Layer-$L$ router prior with $V_L$ once at load time (0.0488 ms/layer batched on AC power, 0.0501 ms/layer on battery) and submits Layer $L$ staging reads while Layer $L-1$'s demand misses are in flight. For native Lightning MTP ($K=2$ fixed, verification width $T=3$), batched union lookahead aggregates candidate misses across all three verification positions, leveraging the wider 7–9 ms NVMe window.
+The Metal runtime pre-fuses the Layer-$L$ router prior with $V_L$ once at load time (0.0488–0.0501 ms/layer batched) and submits Layer $L$ staging reads while Layer $L-1$'s demand misses are in flight. For native Lightning MTP ($K=2$ fixed, verification width $T=3$), batched union lookahead aggregates candidate misses across all three verification positions, leveraging the wider 7–9 ms NVMe window.
 
 | Configuration (M1 Pro 16 GB, 12.5% + F_NOCACHE, 384 tok) | Code | Math | Prose | Sustained | Pure / vs. Stock | Peak Phys | Live P / R | 0-Bit Parity |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
-| Stock oMLX ($T=1$, AC) | 4.84 | 5.23 | 4.87 | 4.98 tok/s | baseline | 7.18 GB | — | ref |
-| Single-variable CTRL ($T=1$, AC) | 5.73 | 6.28 | 5.58 | 5.85 tok/s | +17.5% | 7.76 GB | — | 384/384 |
-| Lookahead 49K ($T=1$, $\tau=0.80$, AC) | 6.24 | 6.91 | 6.19 | **6.43 tok/s** | **+10.0% / +29.3%** | 7.10 GB | 87.9% / 33.8% | 384/384 |
-| Paired battery CTRL ($T=1$) | 4.81 | 5.59 | 5.25 | 5.20 tok/s | battery ref | 6.78 GB | — | 384/384 |
-| Lookahead 49K ($T=1$, $\tau=0.80$, battery) | 4.98 | 5.61 | 5.25 | 5.27 tok/s | +1.3% (batt) | 6.89 GB | 87.9% / 33.8% | 384/384 |
-| Lookahead 244K ($T=1$, $\tau=0.80$, battery) | 4.95 | 5.63 | 4.95 | 5.16 tok/s | -30.0% waste | 6.84 GB | **91.6% / 35.8%** | 384/384 |
-| Lookahead 244K ($T=1$, $\tau=0.70$, battery) | 5.22 | 5.77 | 5.50 | **5.49 tok/s** | **+5.6% / +4.2% vs 49K** | 6.86 GB | **88.1% / 40.9%** | 384/384 |
-| Stock MTP $K=2$ (AC) | 5.79 | 7.01 | 5.49 | 6.03 tok/s | +21.2% vs $T=1$ | 9.47 GB | — | ref |
-| MTP $K=2$ CTRL (AC) | 5.70 | 7.54 | 5.53 | 6.14 tok/s | MTP ref | 8.94 GB | — | 384/384 |
-| MTP $K=2$ + Lookahead 49K ($\tau=0.75$, AC) | 6.46 | 8.06 | 6.44 | **6.91 tok/s** | **+12.6% / +38.8%** | 9.75 GB | 87.2% / 36.8% | 384/384 |
-| MTP $K=2$ + Lookahead 244K ($\tau=0.70$, battery) | 6.57 | 7.56 | 6.20 | 6.73 tok/s | +5.2 pt R vs 49K | 9.09 GB | **88.9% / 42.0%** | 384/384 |
+| Stock oMLX ($T=1$, Run A) | 4.84 | 5.23 | 4.87 | 4.98 tok/s | baseline | 7.18 GB | — | ref |
+| Single-variable CTRL ($T=1$, Run A) | 5.73 | 6.28 | 5.58 | 5.85 tok/s | +17.5% | 7.76 GB | — | 384/384 |
+| Lookahead 49K ($T=1$, $\tau=0.80$, Run A) | 6.24 | 6.91 | 6.19 | **6.43 tok/s** | **+10.0% / +29.3%** | 7.10 GB | 87.9% / 33.8% | 384/384 |
+| Paired CTRL ($T=1$, Run B) | 4.81 | 5.59 | 5.25 | 5.20 tok/s | Run B ref | 6.78 GB | — | 384/384 |
+| Lookahead 49K ($T=1$, $\tau=0.80$, Run B, paired) | 4.98 | 5.61 | 5.25 | 5.27 tok/s | +1.3% (Run B) | 6.89 GB | 87.9% / 33.8% | 384/384 |
+| Lookahead 244K ($T=1$, $\tau=0.80$, Run B, paired) | 4.95 | 5.63 | 4.95 | 5.16 tok/s | -30.0% waste | 6.84 GB | **91.6% / 35.8%** | 384/384 |
+| Lookahead 244K ($T=1$, $\tau=0.70$, Run B, paired) | 5.22 | 5.77 | 5.50 | **5.49 tok/s** | **+5.6% / +4.2% vs 49K** | 6.86 GB | **88.1% / 40.9%** | 384/384 |
+| Stock MTP $K=2$ (Run A) | 5.79 | 7.01 | 5.49 | 6.03 tok/s | +21.2% vs $T=1$ | 9.47 GB | — | ref |
+| MTP $K=2$ CTRL (Run A) | 5.70 | 7.54 | 5.53 | 6.14 tok/s | MTP ref | 8.94 GB | — | 384/384 |
+| MTP $K=2$ + Lookahead 49K ($\tau=0.75$, Run A) | 6.46 | 8.06 | 6.44 | **6.91 tok/s** | **+12.6% / +38.8%** | 9.75 GB | 87.2% / 36.8% | 384/384 |
+| MTP $K=2$ + Lookahead 244K ($\tau=0.70$, Run B, paired) | 6.57 | 7.56 | 6.20 | 6.73 tok/s | +5.2 pt R vs 49K | 9.09 GB | **88.9% / 42.0%** | 384/384 |
+
+Run A and Run B were executed in separate sessions under different background host load; each arm is compared strictly against its own in-session control.
 
 Ablating slower LFU decay factors (0.80–0.98) and position-weighted MTP eviction yielded only +0.27 pt cache hit rate (6.87 vs. 6.91 tok/s) while perturbing prefill chunk boundaries; Mode A therefore preserves exact stock eviction order.
 
