@@ -181,7 +181,7 @@ def load_qwen4_a100_gpu_fp8(model_id: str):
     """Load ALL 40 layers of Qwen4-35B-A3B-FP8 directly onto A100-80G VRAM (~37 GiB) with on-the-fly GPU FP8->BF16 dequant.
 
     Avoids spilling 12 BF16 layers to CPU (which drops B=16 decode to ~2.8 tok/s), delivering ~50x speedup while
-    preserving exact FineGrainedFP8 block-128 dequantization numerics. Only visual + Layer-2 20B PLE stay on CPU.
+    preserving exact FineGrainedFP8 block-128 dequantization numerics. Only visual + second-block (0-indexed Layer 1) 20B PLE stay on CPU.
     """
     from accelerate.hooks import remove_hook_from_module
     from transformers import AutoModelForMultimodalLM, AutoTokenizer
@@ -239,7 +239,7 @@ def load_qwen4_a100_gpu_fp8(model_id: str):
     try:
         ple_emb = model.model.language_model.layers[1].ple.ple_embedding.ngram_embedding
         remove_hook_from_module(ple_emb, recurse=True)
-        print("[LOAD-A100-FP8] Stripped accelerate hook from Layer-2 ngram_embedding (CPU-only lookup)", flush=True)
+        print("[LOAD-A100-FP8] Stripped accelerate hook from Layer-1 (ple_layer_ids=[2]) ngram_embedding (CPU-only lookup)", flush=True)
     except Exception:
         pass
     print(

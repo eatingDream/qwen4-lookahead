@@ -8,7 +8,7 @@ Key architectural features:
    - Strips any `accelerate` `AlignDevicesHook` from `layer.mlp.experts`, moves all 256 routed
      experts (+ FP8 `*_scale_inv` tensors if present) into page-locked pinned CPU memory, and
      retains only `K = int(256 * resident_fraction)` hot slots per layer on GPU.
-   - Keeps Qwen4's 20.48B Layer-2 N-gram PLE table in CPU memory, allowing the full
+   - Keeps Qwen4's 20.48B second-block (0-indexed Layer 1; `ple_layer_ids=[2]` 1-based) N-gram PLE table in CPU memory, allowing the full
      `Qwen/Qwen4-35B-A3B-FP8` model to run comfortably on a single 24 GB GPU (`L4` / RTX 4090).
 2. Race-Free Dual-Stream PCIe Overlap (`prefetch_h2d_stream`):
    - Shared double-buffered 16-slot GPU staging pool (~40 MB total VRAM across all 40 layers)
@@ -71,7 +71,7 @@ def _strip_accelerate_hooks(mod: nn.Module) -> None:
 
 
 class MmapShardedFP8Embedding(nn.Module):
-    """Zero-RAM mmap lookup for Qwen4's 20.48B FP8 sharded Layer-2 N-gram PLE table.
+    """Zero-RAM mmap lookup for Qwen4's 20.48B FP8 sharded second-block (0-indexed Layer 1) N-gram PLE table.
 
     Opens the original checkpoint `.safetensors` files via OS `mmap` (`safetensors.safe_open`),
     fetching only the exact rows requested per token (~1 KB/token) and applying the exact

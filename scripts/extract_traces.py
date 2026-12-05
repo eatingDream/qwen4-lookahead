@@ -264,7 +264,7 @@ def load_qwen4_model(model_id: str, vram_gb: float, cc: tuple[int, int]):
     print(f"[LOAD] Loading {model_id}...", flush=True)
     model = AutoModelForMultimodalLM.from_pretrained(model_id, **load_kwargs)
     model.eval()
-    # Keep 20.48B Layer-2 N-gram PLE lookup strictly on CPU (prevent accelerate AlignDevicesHook from trying to onload 19 GiB onto GPU!)
+    # Keep 20.48B second-block (0-indexed Layer 1; ple_layer_ids=[2]) N-gram PLE lookup strictly on CPU (prevent accelerate AlignDevicesHook from trying to onload 19 GiB onto GPU!)
     try:
         from accelerate.hooks import remove_hook_from_module
         ple_emb = model.model.language_model.layers[1].ple.ple_embedding.ngram_embedding

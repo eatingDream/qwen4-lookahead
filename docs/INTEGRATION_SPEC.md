@@ -8,7 +8,7 @@ It is designed so any MoE offloading runtime — **`oMLX`**, **`SGLang` (`--enab
 
 ## 1. Why Qwen4 Needs a HyperConnection-Aware Lookahead Router
 
-Unlike standard pre-norm MoE transformers (where $x_L \approx x_{L-1}$ across adjacent layers), **`Qwen/Qwen4-35B-A3B`** routes residual activations through **4-stream HyperConnections** (`hc_count = 4`, hidden dim `2048`, widened residual dim `8192`) plus a `20.48B` Layer-2 N-gram PLE table.
+Unlike standard pre-norm MoE transformers (where $x_L \approx x_{L-1}$ across adjacent layers), **`Qwen/Qwen4-35B-A3B`** routes residual activations through **4-stream HyperConnections** (`hc_count = 4`, hidden dim `2048`, widened residual dim `8192`) plus a second-block (0-indexed Layer 1; `ple_layer_ids=[2]` 1-based) `20.48B` hashed n-gram PLE table.
 
 Consequently, the zero-order naïve predictor ($\hat{z}_L = W_{\text{router},L} x_{L-1}$) achieves only **`0.5949` Top-8 Recall** on live autoregressive decode — meaning **~40.5% of prefetches miss** and waste SSD / PCIe bandwidth. Conditioning a rank-64 closed-form Ridge residual on the 4-stream HyperConnection state $h^{\text{hc}}_{L-1} \in \mathbb{R}^{4 \times 2048}$ and Layer $L-1$'s router logits $z_{L-1} \in \mathbb{R}^{256}$ lifts sealed live-decode Top-8 Recall to **`0.7691` (`+17.42 pt`)** and yields **`91.28%` sealed cold-miss precision** (`91.64%` live on 4-bit M1 Pro) at `tau = 0.80`.
 
