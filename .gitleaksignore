@@ -1,2 +1,3 @@
-# Verified false positive: dict config lookup key `key = "recommended_tau_125pct"` in cuda_engine.py:810
+# Verified false positives: dict lookup key string in cuda_engine.py:810 and its comment quote in commit 12c52d1
 b0c426688c68637b88eea37038953a45aaa3a6c1:qwen4_lookahead/cuda_engine.py:generic-api-key:810
+12c52d1c21e6028bf0daa54a3417cd8a98ce1980:.gitleaksignore:generic-api-key:1
