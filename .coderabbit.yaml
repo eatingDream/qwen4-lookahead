@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+
+chat:
+  auto_reply: false
+
+reviews:
+  profile: "chill"
+  review_status: false
+  commit_status: true
+  review_progress: true
+  high_level_summary: false
+  poem: false
+  collapse_walkthrough: true
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "chore(main): release"
+  path_filters:
+    - "!assets/*.png"
+    - "!assets/*.gif"
+    - "!benchmarks/**/*.json"
+    - "!release_assets/**"
+  path_instructions:
+    - path: "qwen4_lookahead/**/*.py"
+      instructions: |
+        - Preserve Mode A staging-only 0-bit exactness (never mutate resident LFU slots or native router logits).
+        - Verify fail-safe OOD circuit breaker bounds and zero leaked secrets or local home paths.
+    - path: "integrations/**/*"
+      instructions: |
+        - Check safetensors header/offset bounds validation, CUDA stream/event ordering, and strict opt-in zero-overhead default behavior.
+    - path: "tests/**/*.py"
+      instructions: |
+        - Keep unit tests deterministic and offline without weakening parity or contract assertions.

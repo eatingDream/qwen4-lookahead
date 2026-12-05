@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # why: cancel stale PR runs on push while main always finishes
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify:
+    name: Checksums, syntax & CPU unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify tracked SHA-256 checksums
+        run: sha256sum -c SHA256SUMS.txt
+      - name: Python syntax check
+        run: python3 -m compileall -q qwen4_lookahead integrations scripts autoresearch tests
+      - name: Install lightweight CPU test dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet numpy safetensors pytest
+      - name: Run CPU-compatible unit tests
+        run: |
+          .venv/bin/pytest -q tests/test_integrations.py -k "not safetensors_cpp_header_contract"
+          .venv/bin/pytest -q tests/test_cuda_and_modes.py -k "concise_think"
+
+  secrets-scan:
+    name: Secret scan (gitleaks) + sanitization guard
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks (pinned version)
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$tgz" "$base/$tgz"
+          tar xzf "$tgz" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+      - name: gitleaks (full history)
+        run: gitleaks detect --source . --redact --no-banner --verbose
+      - name: Sanitization guard
+        run: scripts/check_sanitized.sh
