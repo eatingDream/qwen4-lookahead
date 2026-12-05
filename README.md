@@ -18,8 +18,8 @@ A single 41.46 MB checkpoint (`lookahead_routers.safetensors`, 234 FP16 tensors)
 
 | Runtime & Hardware | Residency / Quantization | Baseline | Zero-Order Lookahead | **Qwen4-Lookahead (Mode A)** | Gain | Verification |
 | --- | --- | ---: | ---: | ---: | ---: | :---: |
-| **`oMLX` (M1 Pro 16 GB, `T=1`)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`, 7.1 GB phys) | 4.98 tok/s (CTRL 5.85) | — | **6.43 tok/s** (49K AC); 244K live **91.6% P / 40.9% R** | **+10.0% pure / +29.3% vs stock** | 384/384 0-bit |
-| **`oMLX` + MTP `K=2` (M1 Pro 16 GB)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`) | 6.03 tok/s (CTRL 6.14) | — | **6.91 tok/s** (49K AC); 244K live **88.9% P / 42.0% R** | **+12.6% pure / +38.8% vs T=1** | 384/384 0-bit |
+| **`oMLX` (M1 Pro 16 GB, `T=1`)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`, 7.1 GB phys) | 4.98 tok/s (CTRL 5.85) | — | **6.43 tok/s** (49K AC); 244K live **91.6% P / 35.8% R** (`tau=0.80`), **88.1% P / 40.9% R** (`tau=0.70`) | **+10.0% pure / +29.3% vs stock** | 384/384 0-bit |
+| **`oMLX` + MTP `K=2` (M1 Pro 16 GB)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`) | 6.03 tok/s (CTRL 6.14) | — | **6.91 tok/s** (49K AC); 244K live **88.9% P / 42.0% R** (`tau=0.70`) | **+12.6% pure / +38.8% vs T=1** | 384/384 0-bit |
 | **`Strata v0.2.26/27` (L4, Pure RAM)** | `K37` (6.6–8.5 GiB VRAM, `UD-Q4_K_M`) | 48.79 [48.36, 49.37] | 49.77 [49.06, 50.05] (50.4% hit/copy) | **51.46 [50.87, 51.71]** (88.1% hit/copy, -30% copies) | **+5.5% vs stock / +3.4% vs native** | 306/306 byte-exact |
 | **`SGLang` PR `#55182` (L4, Pure RAM)** | `K=32` (12.5% GPU, `NVFP4` Marlin, CUDA Graph) | 24.42 [24.34, 24.46] | 22.17 [22.12, 22.21] (-9.2%, 44.0% prec) | **26.67 [26.56, 26.91]** (244K, 64.7% prec, -40.4% waste) | **+9.2% vs off / +20.3% vs native** | Staging-only |
 | **PyTorch/CUDA (L4)** | 12.5% GPU, dual-stream H2D | 2.84 tok/s | — | **3.02 tok/s** | **+6.1% pure** | 384/384 0-bit |
