@@ -19,9 +19,9 @@ A shared 41.46 MB FP16 predictor architecture (`lookahead_routers.safetensors`, 
 | Runtime & Hardware | Residency / Quantization | Baseline | Zero-Order Lookahead | **Qwen4-Lookahead (Mode A)** | Gain | Verification |
 | --- | --- | ---: | ---: | ---: | ---: | :---: |
 | **`oMLX` (M1 Pro 16 GB, `T=1`)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`, 7.1 GB phys) | 4.98 tok/s (CTRL 5.85) | — | **6.43 tok/s** (49K); 244K live **91.6% P / 35.8% R** (`tau=0.80`), **88.1% P / 40.9% R** (`tau=0.70`) | **+10.0% pure / +29.3% vs stock** | 384/384 0-bit |
-| **`oMLX` + MTP `K=2` (M1 Pro 16 GB)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`) | 6.03 tok/s (CTRL 6.14) | — | **6.91 tok/s** (49K); 244K live **88.9% P / 42.0% R** (`tau=0.70`) | **+12.6% pure / +38.8% vs T=1** | 384/384 0-bit |
+| **`oMLX` + MTP `K=2` (M1 Pro 16 GB)** | 12.5% + `F_NOCACHE` (`oQ4e-mtp`) | 6.03 tok/s (CTRL 6.14) | — | **6.91 tok/s** (49K, `tau=0.75`); 244K live **88.9% P / 42.0% R** (`tau=0.70`) | **+12.6% pure / +14.5% vs stock MTP** (+38.8% vs T=1) | 384/384 0-bit |
 | **`Strata v0.2.26/27` (L4, Pure RAM)** | `K37` (6.6–8.5 GiB VRAM, `UD-Q4_K_M`) | 48.79 [48.36, 49.37] | 49.77 [49.06, 50.05] (50.4% hit/copy) | **51.46 [50.87, 51.71]** (88.1% hit/copy, -30% copies) | **+5.5% vs stock / +3.4% vs native** | 306/306 byte-exact |
-| **`SGLang` PR `#55182` (L4, Pure RAM)** | `K=32` (12.5% GPU, `NVFP4` Marlin, CUDA Graph) | 24.42 [24.34, 24.46] | 22.17 [22.12, 22.21] (-9.2%, 44.0% prec) | **26.67 [26.56, 26.91]** (244K, 64.7% prec, -40.4% waste) | **+9.2% vs off / +20.3% vs native** | Staging-only |
+| **`SGLang` PR `#55182` (L4, Pure RAM)** | `K=32` (12.5% GPU, `NVFP4` Marlin, CUDA Graph) | 24.42 [24.34, 24.46] | 22.17 [22.12, 22.21] (-9.2%, 44.0% prec) | **26.67 [26.56, 26.91]** (244K, ungated, 64.7% prec, -40.4% waste) | **+9.2% vs off / +20.3% vs native** | Staging-only |
 | **PyTorch/CUDA (L4)** | 12.5% GPU, dual-stream H2D | 2.84 tok/s | — | **3.02 tok/s** | **+6.1% pure** | 384/384 0-bit |
 
 ![Measured Decode Throughput Comparison](assets/demo_before_after_speed.gif)
@@ -30,7 +30,7 @@ A shared 41.46 MB FP16 predictor architecture (`lookahead_routers.safetensors`, 
 
 ## Architecture Overview
 
-`Qwen/Qwen4-35B-A3B` routes residual state through 4-stream HyperConnections (`hc = 4`, width 8192) and a Layer-2 20.48B hashed n-gram PLE table. Conventional zero-order predictors project only the collapsed 2048-d activation (`W_router_L @ x_{L-1}`), losing three-quarters of cross-layer routing state and degrading SGLang throughput by -9.2%.
+`Qwen/Qwen4-35B-A3B` routes residual state through 4-stream HyperConnections (`hc = 4`, width 8192) and a second-block (0-indexed Layer 1) 20.48B hashed n-gram PLE table. Conventional zero-order predictors project only the collapsed 2048-d activation (`W_router_L @ x_{L-1}`), omitting the remaining cross-stream routing state and degrading SGLang throughput by -9.2%.
 
 Qwen4-Lookahead combines the frozen Layer-L router prior with a rank-64 residual over all four HyperConnection streams plus previous-layer router logits, paired with out-of-fold Platt margin calibration, staging-only isolation, and a rolling 64-step OOD circuit breaker:
 
@@ -45,7 +45,7 @@ We report all 13 evaluated regimes transparently—including where speculative p
 ![PCIe Transfer Efficiency and Operating Envelope](assets/fig4_pcie_and_envelope.png)
 
 - **Enable Lookahead** on low/mid residency offloading backed by pinned host RAM or `F_NOCACHE` NVMe (`oMLX 12.5% + F_NOCACHE`, `Strata K37`, `SGLang K=32 NVFP4`, `PyTorch CUDA 12.5%`).
-- **Leave Precopy Off** at high GPU residency (`>= 78%` hit: `Strata K74/auto`, `SGLang K=auto`, `CUDA 25%`), on 16 GB Macs without `F_NOCACHE` or at 25% cache (`> 9 GB` wired compression), and whenever cold experts spill to slow virtual disk (`SGLang` disk-tiered FP8 on 53 GiB RAM).
+- **Leave Precopy Off** at high GPU residency (`~80%+` hit: `Strata K74/auto`, `SGLang K=auto`, `CUDA 25%`), on 16 GB Macs without `F_NOCACHE` or at 25% cache (`79.8%` hit rate, where CTRL without lookahead is faster at 8.09 vs. 5.99 tok/s), and whenever cold experts spill to slow virtual disk (`SGLang` disk-tiered FP8 on 53 GiB RAM).
 
 ---
 
