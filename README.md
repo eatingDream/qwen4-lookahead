@@ -84,6 +84,7 @@ Switchable CLI modes:
 ## Documentation & Repository Layout
 
 - **[`docs/TECHNICAL_REPORT.md`](docs/TECHNICAL_REPORT.md)** — Full technical report with all figures, animations, and ablations
+- **[`docs/X_ARTICLE.md`](docs/X_ARTICLE.md)** — Published X Article canonical source ([live article](https://x.com/eating_dream/status/2129039358066135070))
 - **[`docs/REPRODUCING.md`](docs/REPRODUCING.md)** — End-to-end training, multi-engine benchmarking, and checksum verification commands
 - **[`docs/BENCHMARK_REPORT.md`](docs/BENCHMARK_REPORT.md)** — Auto-generated tables from sanitized logs in `benchmarks/`
 - **[`docs/INTEGRATION_SPEC.md`](docs/INTEGRATION_SPEC.md)** — Safetensors format and runtime integration specification

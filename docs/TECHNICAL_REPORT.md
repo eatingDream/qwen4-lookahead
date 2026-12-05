@@ -22,7 +22,7 @@ At 12.5% residency (32 of 256 experts per layer), each decoded token incurs appr
 
 ---
 
-## 2. Why Zero-Order Lookahead Fails on Qwen4-35B-A3B
+## 2. Likely Architectural Root Cause: Why Zero-Order Lookahead Fails on Qwen4-35B-A3B
 
 In standard pre-norm MoE Transformers, a single residual stream of width $d_{\text{model}}$ evolves incrementally across layers, so Layer $L-1$'s activation preserves sufficient cosine alignment with Layer $L$'s router input for zero-order projection $\hat{\mathbf{z}}_L^{(0)} = W_{\text{router},L}\mathbf{x}_{L-1}$ to remain moderately useful. Qwen4-35B-A3B departs from this structure in two ways:
 
@@ -74,7 +74,7 @@ Default inference (Mode A) enforces two safety invariants:
 
 ---
 
-## 4. Data Scaling Ablation and Blind Out-of-Distribution Generalization
+## 4. Data Scaling Ablation and Held-Out Generalization
 
 All offline evaluations use a single frozen evaluation harness on strictly document- and cluster-disjoint splits. We ablate training corpus scale inside the identical 41.46 MB architecture: a 49K-token baseline (49,152 teacher-forced tokens across code, tool-calling, math reasoning, and EN/ZH prose) versus the full 244K-token checkpoint (243,712 tokens adding DE/FR multilingual corpora, 4K long-context code windows, and 6,144 live greedy-decode tokens).
 
@@ -89,7 +89,7 @@ All offline evaluations use a single frozen evaluation harness on strictly docum
 | Held-out OOD long context (repo-disjoint 4K code, 2 docs) | 8,192 | — | 69.48% | **71.73%** | — | 83.38% prec (0 CB trips) |
 | Held-out OOD synthetic structured JSON (4 docs) | 4,096 | — | 63.11% | **65.24%** | — | 75.17% prec (0 CB trips) |
 
-Including 6,144 live-decode tokens closes the teacher-forcing versus autoregressive distribution gap from 2.80 pt (49K) to 0.12 pt (244K), yielding +3.40 pt Recall@8 on sealed live decode and +2.13 to +2.61 pt across all three small held-out OOD diagnostic splits (4/2/4 documents) with zero circuit-breaker false trips at $\tau=0.70$. On 4-bit Apple Silicon hardware, the FP8-trained 244K checkpoint transfers with less than 0.5 pt precision drift (91.64% live precision at $\tau=0.80$).
+Including 6,144 live-decode tokens closes the teacher-forcing versus autoregressive distribution gap from 2.80 pt (49K) to 0.12 pt (244K), yielding +3.40 pt Recall@8 on sealed live decode and +2.13 to +2.61 pt across all three small held-out diagnostic splits (4/2/4 documents) with zero circuit-breaker false trips at $\tau=0.70$. Because the 244K training mix already includes German/French text and 4K code windows, these splits should be read as held-out documents rather than true distribution shift. On 4-bit Apple Silicon hardware, the FP8-trained 244K checkpoint transfers with less than 0.5 pt precision drift (91.64% live precision at $\tau=0.80$).
 
 ---
 
@@ -197,6 +197,6 @@ Under adversarial OOD stress on M1 Pro ($\tau=0.35$ on unseen Japanese text and 
 
 ## 8. Limitations and Conclusion
 
-Several boundaries govern deployment. First, cross-layer weights are model-specific to `Qwen/Qwen4-35B-A3B`'s 4-stream HyperConnection and router geometry; other MoE architectures require re-fitting the closed-form Ridge projection (under two minutes per model once routing traces are extracted). Second, because SGLang's Marlin W4A16 kernel uses non-deterministic split-K atomic reductions, greedy outputs vary slightly across repeated runs even with precopy disabled; exact bit-for-bit parity of the shared checkpoint is therefore established on deterministic oMLX, standalone CUDA, and Strata byte-exact swap verification. Third, Mode B's conservative 0.045 threshold skips only 0.76% of generation routings, offering safe tail-skipping rather than standalone throughput acceleration.
+Several boundaries govern deployment. First, cross-layer weights are model-specific to `Qwen/Qwen4-35B-A3B`'s 4-stream HyperConnection and router geometry; other MoE architectures require re-fitting the closed-form Ridge projection (under two minutes per model once routing traces are extracted). Second, because SGLang's Marlin W4A16 kernel uses non-deterministic split-K atomic reductions, greedy outputs vary slightly across repeated runs even with precopy disabled; exact bit-for-bit parity of the shared checkpoint is therefore established on deterministic oMLX, standalone CUDA, and Strata byte-exact swap verification. Third, Mode B's conservative 0.045 threshold skips only 0.76% of generation routings, offering safe tail-skipping rather than standalone throughput acceleration. Fourth, we have not yet run an ablation that trains a predictor on only the collapsed 2048-d vector or removes the second-block (Layer 1) PLE, so the root cause analysis in Section 2 is our best architectural reading rather than a proven causal decomposition.
 
 By explicitly modeling Qwen4-35B-A3B's 4-stream HyperConnection state and calibrating decision-boundary margins out of fold, a shared 41.46 MB FP16 predictor architecture converts cross-layer MoE lookahead from a net slowdown into consistent, lossless acceleration across Apple Silicon and NVIDIA CUDA offloading runtimes. The trained weights, runtime integrations, sanitized benchmark logs, and evaluation suite are released in this repository.
