@@ -34,6 +34,19 @@ In standard pre-norm MoE Transformers, a single residual stream of width $d_{\te
 
 Across live deployments, this accuracy deficit makes zero-order prefetching net harmful: in SGLang K=32, zero-order precision is 44.01% (106,096 wasted PCIe transfers vs. 83,379 used), reducing decode throughput from 24.42 to 22.17 tok/s (-9.2%); in Strata K37, zero-order top-10 precision is 32.3%, generating 34,779 staging-slot stalls and only a 50.4% hit-to-copy ratio.
 
+### 2.1 Empirical Causal Decomposition: Zero-Training `HC-Exact` Prior vs. Trained Residual
+
+To isolate how much of the zero-order failure stems from omitting Layer $L$'s 4-stream `GatedResidual` read-gate versus cross-layer activation drift and Layer 1 PLE injection, we evaluate a zero-training **`HC-Exact` prior** that applies Layer $L$'s frozen `GatedResidual` directly to Layer $L-1$'s 4-stream tensor $\mathbf{h}^{\text{hc}}_{L-1}$ before multiplying by $W_{\text{router},L}$ (0 trained parameters). On 288 live greedy-decode tokens × 39 layers (11,232 layer-tokens on 4-bit M1 Pro; exact-input sanity check = 100.00% Recall@8):
+
+| Predictor | Extra Weights | Offline Macro R@8 | L1 (PLE) R@8 | L2–39 Mean R@8 | Live M1 Pro $T=1$ E2E (2 Rotated Rounds, 381 tok) | Live Cold-Miss P / R |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| Single-variable `CTRL` | — | — | — | — | `5.284 tok/s` (baseline) | — |
+| Zero-order `B0` | 0 MB | 59.90% | 19.75% | 60.96% | — | — |
+| Zero-training `HC-Exact` (skip-L1, $m=0.25$) | 0 MB | 75.67% (+15.77 pt) | 37.54% | 76.67% | `5.258 tok/s` (**-0.48%**, 0-bit exact) | 91.42% / 29.05% |
+| **Trained 244K Residual ($\tau=0.70$)** | **41.46 MB** | **77.44% (+17.54 pt)** | **61.46%** | **77.86%** | **`5.566 tok/s` (+5.34%, wins both rounds)** | **87.77% / 40.54%** |
+
+Two findings follow directly: (1) feeding $\mathbf{h}^{\text{hc}}_{L-1}$ through Layer $L$'s native 4-stream read-gate explains `+15.77 pt` of the `+17.54 pt` macro Recall@8 jump with zero trained parameters, while the largest single-layer residual gap occurs at **0-indexed Layer 1 PLE** (`23.92 pt`: 37.54% → 61.46%, followed by L37 `20.01 pt`, L6 `15.45 pt`, and L2 `14.93 pt`), confirming both structural mechanisms above; (2) in paired interleaved M1 Pro wall-clock benchmarks (`F_NOCACHE=True`, 3 strictly held-out prompts, 100% 0-bit greedy parity across all 9 runs), `HC-Exact` fails to beat `CTRL` (`-0.48%`) because its cold-miss recall at ~91% precision (`29.05%`) trails the trained 41.46 MB residual (`40.54%`) by `11.5 pt` under the same `~24.5 ms/tok` Metal sync budget. We therefore retain `HC-Exact` as a diagnostic ablation rather than a runtime mode.
+
 ---
 
 ## 3. Method
@@ -197,6 +210,6 @@ Under adversarial OOD stress on M1 Pro ($\tau=0.35$ on unseen Japanese text and 
 
 ## 8. Limitations and Conclusion
 
-Several boundaries govern deployment. First, cross-layer weights are model-specific to `Qwen/Qwen4-35B-A3B`'s 4-stream HyperConnection and router geometry; other MoE architectures require re-fitting the closed-form Ridge projection (under two minutes per model once routing traces are extracted). Second, because SGLang's Marlin W4A16 kernel uses non-deterministic split-K atomic reductions, greedy outputs vary slightly across repeated runs even with precopy disabled; exact bit-for-bit parity of the shared checkpoint is therefore established on deterministic oMLX, standalone CUDA, and Strata byte-exact swap verification. Third, Mode B's conservative 0.045 threshold skips only 0.76% of generation routings, offering safe tail-skipping rather than standalone throughput acceleration. Fourth, we have not yet run an ablation that trains a predictor on only the collapsed 2048-d vector or removes the second-block (Layer 1) PLE, so the root cause analysis in Section 2 is our best architectural reading rather than a proven causal decomposition.
+Several boundaries govern deployment. First, cross-layer weights are model-specific to `Qwen/Qwen4-35B-A3B`'s 4-stream HyperConnection and router geometry; other MoE architectures require re-fitting the closed-form Ridge projection (under two minutes per model once routing traces are extracted). Second, because SGLang's Marlin W4A16 kernel uses non-deterministic split-K atomic reductions, greedy outputs vary slightly across repeated runs even with precopy disabled; exact bit-for-bit parity of the shared checkpoint is therefore established on deterministic oMLX, standalone CUDA, and Strata byte-exact swap verification. Third, Mode B's conservative 0.045 threshold skips only 0.76% of generation routings, offering safe tail-skipping rather than standalone throughput acceleration. Fourth, while Section 2.1 empirically isolates the zero-training 4-stream `GatedResidual` contribution (`+15.77 pt` Recall@8) from the remaining Layer 1 PLE and cross-layer drift residual (`+1.77 pt` macro, `+23.92 pt` on Layer 1, `+11.5 pt` live cold-miss recall), we have not separately trained a reduced-capacity 2048-d collapsed-input Ridge baseline.
 
 By explicitly modeling Qwen4-35B-A3B's 4-stream HyperConnection state and calibrating decision-boundary margins out of fold, a shared 41.46 MB FP16 predictor architecture converts cross-layer MoE lookahead from a net slowdown into consistent, lossless acceleration across Apple Silicon and NVIDIA CUDA offloading runtimes. The trained weights, runtime integrations, sanitized benchmark logs, and evaluation suite are released in this repository.

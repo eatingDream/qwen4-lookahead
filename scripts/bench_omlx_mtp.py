@@ -27,7 +27,7 @@ from qwen4_lookahead.omlx_patch import (
     enable_no_slow_overlap_control,
     enable_store_f_nocache,
 )
-from scripts.bench_m1_omlx_e2e import (
+from scripts.bench_omlx import (
     PROMPTS,
     _collect_eos_ids,
     _phys_footprint_gb,
