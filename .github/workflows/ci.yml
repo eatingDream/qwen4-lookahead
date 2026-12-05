@@ -30,8 +30,8 @@ jobs:
           .venv/bin/pip install --quiet numpy safetensors pytest
       - name: Run CPU-compatible unit tests
         run: |
-          .venv/bin/pytest -q tests/test_integrations.py -k "not safetensors_cpp_header_contract"
-          .venv/bin/pytest -q tests/test_cuda_and_modes.py -k "concise_think"
+          PYTHONPATH=. .venv/bin/pytest -q tests/test_integrations.py -k "not safetensors_cpp_header_contract"
+          PYTHONPATH=. .venv/bin/pytest -q tests/test_cuda_and_modes.py -k "concise_think"
 
   secrets-scan:
     name: Secret scan (gitleaks) + sanitization guard
