@@ -54,7 +54,7 @@ Generated directly from sanitized JSON logs in `benchmarks/`.
 
 | Tier | Arm | E2E Med [min, max] | Precision | Used / Wasted |
 | --- | --- | ---: | ---: | ---: |
-| `K=32` | off (unmodified PR #55182) | **24.420** [24.338, 24.458] | — | — |
+| `K=32` | off (precopy disabled) | **24.420** [24.338, 24.458] | — | — |
 | `K=32` | native (zero-order) | **22.174** [22.117, 22.208] | 44.01% | 83,379 / 106,096 |
 | `K=32` | lookahead (49K, ungated) | **25.684** [25.657, 26.486] | 62.33% | 113,623 / 68,672 |
 | `K=32` | lookahead (244K, ungated) | **26.673** [26.564, 26.909] | 64.70% | 115,847 / 63,193 |
