@@ -12,7 +12,7 @@
 
 ## Summary of Results
 
-A single 41.46 MB checkpoint (`lookahead_routers.safetensors`, 234 FP16 tensors) accelerates all four offloading runtimes under constrained memory residency while preserving bit-exact greedy parity in default Mode A:
+A shared 41.46 MB FP16 predictor architecture (`lookahead_routers.safetensors`, 234 tensors; shipped as the default 244K checkpoint alongside the 49K ablation archive) accelerates all four offloading runtimes under constrained memory residency while preserving bit-exact greedy parity in default Mode A:
 
 ![Throughput Across Four Offloading Runtimes](assets/fig1_hero_multi_engine_bar.png)
 
