@@ -1,0 +1,635 @@
+name: Auto Merge
+
+on:
+  workflow_run:
+    workflows: ["CI", "Release Please"]
+    types: [completed]
+  check_suite:
+    types: [completed]
+  pull_request_review:
+    types: [submitted]
+  pull_request_review_comment:
+    types: [created]
+  pull_request:
+    types: [opened, synchronize, reopened, closed, ready_for_review, converted_to_draft, edited, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-merge-${{ github.repository }}-${{ github.event_name == 'pull_request_review_comment' && 'reply' || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: Auto Merge
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      (github.event_name != 'check_suite' || (github.event.check_suite.conclusion != 'failure' && github.event.check_suite.conclusion != 'cancelled'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+      actions: read
+    env:
+      REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
+      RUN_ID: ${{ github.run_id }}
+      READ_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+      FALLBACK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Evaluate open PR gates and squash-merge eligible PRs
+        run: |
+          node --input-type=module <<'EOF'
+          import crypto from "node:crypto";
+
+          const repo = process.env.REPO;
+          const [owner, name] = repo.split("/");
+          const eventName = process.env.EVENT_NAME || "";
+          const currentRunId = String(process.env.RUN_ID || "");
+          const readToken = process.env.READ_TOKEN;
+          const appId = (process.env.APP_ID || "").trim();
+          const appPem = (process.env.APP_PRIVATE_KEY || "").trim();
+          const fallbackToken = process.env.FALLBACK_TOKEN;
+
+          const HOLD_LABELS = new Set(["do-not-merge", "hold", "wip"]);
+          const GREEN_CONCLUSIONS = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
+          const SELF_CHECK_RE = /^auto[- ]merge$/i;
+          const CODERABBIT_RE = /^coderabbitai(?:\[bot\])?$/i;
+          const AI_REVIEW_BOT_RE = /^(?:coderabbitai|copilot(?:-pull-request-reviewer)?|gemini-code-assist)(?:\[bot\])?$/i;
+          const DEPENDABOT_RE = /^dependabot(?:\[bot\])?$/i;
+          const RELEASE_TITLE_RE = /^chore(?:\([^)]+\))?:\s*release\s+v?(\d+)\.(\d+)\.(\d+)(?:$|[^0-9])/i;
+          const OUTSIDE_DIFF_HEADER_RE = /Outside diff range comments(?:\s*\(\d+\))?/i;
+          const OUTSIDE_DIFF_END_RE = /(?:Nitpick comments\s*\(\d+\)|🧹\s*Nitpick|<h6>|<!--\s*pre_merge_checks)/i;
+          const ALL_COMMENTS_FIXED_RE = /\ball\b[\s\S]{0,80}\b(?:coderabbit\s+)?review\s+(?:comments?|findings?)\b[\s\S]{0,100}\b(?:fixed|resolved|addressed|handled)\b/i;
+
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          async function ghRest(path, { token = readToken, method = "GET", body } = {}) {
+            const res = await fetch(`https://api.github.com${path}`, {
+              method,
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                ...(body ? { "Content-Type": "application/json" } : {}),
+              },
+              ...(body ? { body: JSON.stringify(body) } : {}),
+            });
+            const text = await res.text();
+            let data = null;
+            try { data = text ? JSON.parse(text) : null; } catch {}
+            return { ok: res.ok, status: res.status, data, text };
+          }
+
+          async function mintRepoAppToken() {
+            if (!appId || !appPem) {
+              throw new Error("PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY secrets are required for auto-merge");
+            }
+            const now = Math.floor(Date.now() / 1000);
+            const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+            const unsigned = `${b64u({ alg: "RS256", typ: "JWT" })}.${b64u({ iat: now - 60, exp: now + 540, iss: appId })}`;
+            const sig = crypto.createSign("RSA-SHA256").update(unsigned).sign(appPem, "base64url");
+            const jwt = `${unsigned}.${sig}`;
+            const inst = await ghRest(`/repos/${repo}/installation`, { token: jwt });
+            if (!inst.ok || !inst.data?.id) {
+              throw new Error(`Failed to look up GitHub App installation for ${repo} (HTTP ${inst.status})`);
+            }
+            const tokRes = await ghRest(`/app/installations/${inst.data.id}/access_tokens`, {
+              token: jwt,
+              method: "POST",
+              body: {
+                repositories: [name],
+                permissions: { contents: "write", pull_requests: "write", workflows: "write" },
+              },
+            });
+            if (!tokRes.ok || !tokRes.data?.token) {
+              throw new Error(`Failed to mint installation token for ${repo} (HTTP ${tokRes.status})`);
+            }
+            const minted = tokRes.data.token;
+            return {
+              token: minted,
+              revoke: async () => {
+                try {
+                  const r = await ghRest("/installation/token", { token: minted, method: "DELETE" });
+                  if (!r.ok && r.status !== 204) {
+                    console.warn(`Token revocation returned HTTP ${r.status}`);
+                  }
+                } catch (err) {
+                  console.warn(`Token revocation request failed: ${err?.message || err}`);
+                }
+              },
+            };
+          }
+
+          async function ghGraphql(query, variables) {
+            const res = await ghRest("/graphql", {
+              token: readToken,
+              method: "POST",
+              body: { query, variables },
+            });
+            if (!res.ok || res.data?.errors?.length) {
+              throw new Error(`GraphQL error (${res.status}): ${JSON.stringify(res.data?.errors || res.text)}`);
+            }
+            return res.data.data;
+          }
+
+          function deduplicateContexts(rawContexts) {
+            const byKey = new Map();
+            for (const c of (rawContexts || []).filter(Boolean)) {
+              const checkName = c.name || c.context || "";
+              const wfName = c.checkSuite?.workflowRun?.workflow?.name || "";
+              if (!checkName || SELF_CHECK_RE.test(checkName) || SELF_CHECK_RE.test(wfName)) continue;
+              if (currentRunId && typeof c.detailsUrl === "string" && c.detailsUrl.includes(`/runs/${currentRunId}`)) {
+                continue;
+              }
+              const appSlug = c.checkSuite?.app?.slug || c.app?.slug || "";
+              const key = `${c.__typename || "Check"}:${appSlug}:${checkName}`;
+              const prev = byKey.get(key);
+              if (!prev) {
+                byKey.set(key, c);
+                continue;
+              }
+              const prevId = prev.databaseId || 0;
+              const nextId = c.databaseId || 0;
+              if (prevId && nextId && prevId !== nextId) {
+                if (nextId > prevId) byKey.set(key, c);
+                continue;
+              }
+              const prevTs = Date.parse(prev.startedAt || prev.createdAt || "") || 0;
+              const nextTs = Date.parse(c.startedAt || c.createdAt || "") || 0;
+              if (nextTs >= prevTs) byKey.set(key, c);
+            }
+            return [...byKey.values()];
+          }
+
+          function hasUndisposedOutsideDiff(reviews, comments, headSha, prBody) {
+            const bodyLow = (prBody || "").toLowerCase();
+            if (
+              bodyLow.includes("outside-diff-disposed: all") ||
+              (headSha && bodyLow.includes(`outside-diff-disposed: ${headSha.slice(0, 7).toLowerCase()}`))
+            ) {
+              return false;
+            }
+            const humanComments = (comments || []).filter((c) => {
+              const login = (c?.author?.login || "").trim();
+              return login && !/\[bot\]$/i.test(login) && !AI_REVIEW_BOT_RE.test(login) && login !== "github-actions";
+            });
+            for (const rv of reviews || []) {
+              const author = rv?.author?.login || "";
+              if (!AI_REVIEW_BOT_RE.test(author)) continue;
+              if (headSha && rv?.commit?.oid && rv.commit.oid !== headSha) continue;
+              const body = rv?.body || "";
+              const hdr = OUTSIDE_DIFF_HEADER_RE.exec(body);
+              if (!hdr) continue;
+              const after = body.slice(hdr.index);
+              const end = OUTSIDE_DIFF_END_RE.exec(after);
+              const section = end ? after.slice(0, end.index) : after;
+              const submittedMs = Date.parse(rv?.submittedAt || "") || 0;
+              const tags = [...section.matchAll(/<!--\s*cr-comment:v1:([A-Za-z0-9_-]+)\s*-->/g)].map((m) => m[1]);
+              const keys = tags.length > 0 ? tags : [null];
+              for (const tag of keys) {
+                if (tag && bodyLow.includes(`outside-diff-disposed: ${tag.toLowerCase()}`)) continue;
+                const disposed = humanComments.some((c) => {
+                  const cMs = Date.parse(c?.createdAt || "") || 0;
+                  if (submittedMs > 0 && cMs > 0 && cMs < submittedMs) return false;
+                  const cBody = c?.body || "";
+                  const low = cBody.toLowerCase();
+                  const affirmative = /\b(?:fixed|resolved|addressed|handled|dismissed|intentional|safe|by design|not a bug|n\/a)\b/i.test(cBody);
+                  if (tag && low.includes(tag.toLowerCase()) && affirmative) return true;
+                  if (!tag && (low.includes("outside diff") || low.includes("outside-diff")) && affirmative) return true;
+                  return ALL_COMMENTS_FIXED_RE.test(cBody);
+                });
+                if (!disposed) return true;
+              }
+            }
+            return false;
+          }
+
+          function classifyDependabot(title, body) {
+            const combined = `${title || ""}\n${body || ""}`;
+            if (/\bfrom\s+`?[0-9a-f]{7,40}`?\s+to\s+`?[0-9a-f]{7,40}`?(?!\.)\b/i.test(combined)) {
+              return { allow: true, reason: "Dependabot commit-SHA digest update" };
+            }
+            const pairs = [];
+            const fromToRe = /\bfrom\s+`?v?(\d+)\.(\d+)(?:\.(\d+))?[^`\s]*`?\s+to\s+`?v?(\d+)\.(\d+)(?:\.(\d+))?[^`\s]*`?/gi;
+            for (const m of combined.matchAll(fromToRe)) {
+              pairs.push([Number(m[1]), Number(m[4])]);
+            }
+            const tableRe = /\|\s*`?v?(\d+)\.\d+(?:\.\d+)?[^`|]*`?\s*\|\s*`?v?(\d+)\.\d+(?:\.\d+)?[^`|]*`?\s*\|/g;
+            for (const m of combined.matchAll(tableRe)) {
+              pairs.push([Number(m[1]), Number(m[2])]);
+            }
+            if (pairs.some(([oldMaj, newMaj]) => oldMaj !== newMaj)) {
+              return { allow: false, reason: "Dependabot major bump requires manual review" };
+            }
+            if (pairs.length > 0) {
+              return { allow: true, reason: "Dependabot patch/minor update" };
+            }
+            return { allow: false, reason: "Dependabot semver delta could not be verified as patch/minor" };
+          }
+
+          if (!appId || !appPem) {
+            console.log("PIPELINE_APP_ID / PIPELINE_APP_PRIVATE_KEY not configured; skipping auto-merge.");
+            process.exit(0);
+          }
+
+          const wfRes = await ghRest(`/repos/${repo}/actions/workflows?per_page=100`);
+          if (!wfRes.ok) {
+            throw new Error(`Failed to list workflows for ${repo} (HTTP ${wfRes.status})`);
+          }
+          const workflows = wfRes.data?.workflows || [];
+          const ciWorkflow = workflows.find(
+            (w) => w.state === "active" && (/\/ci\.ya?ml$/i.test(w.path || "") || /^ci$/i.test(w.name || "")),
+          );
+          const rpWorkflow = workflows.find(
+            (w) => w.state === "active" && (/\/release-please.*\.ya?ml$/i.test(w.path || "") || /^release please$/i.test(w.name || "")),
+          );
+          const crCfgRes = await ghRest(`/repos/${repo}/contents/.coderabbit.yaml?ref=main`);
+          if (!crCfgRes.ok && crCfgRes.status !== 404) {
+            throw new Error(`Failed to check .coderabbit.yaml for ${repo} (HTTP ${crCfgRes.status})`);
+          }
+          const hasCodeRabbitConfig = crCfgRes.ok;
+
+          let hasUiSurface = null;
+          async function checkHasUiSurface() {
+            if (hasUiSurface !== null) return hasUiSurface;
+            for (const dir of ["panel", "web", "Sources/MenuBarApp", "src/assets/panels"]) {
+              const r = await ghRest(`/repos/${repo}/contents/${dir}?ref=main`);
+              if (r.ok) {
+                hasUiSurface = true;
+                return true;
+              }
+              if (r.status !== 404) {
+                throw new Error(`Failed to inspect ${dir} on ${repo} (HTTP ${r.status})`);
+              }
+            }
+            hasUiSurface = false;
+            return false;
+          }
+
+          const OPEN_PRS_QUERY = `
+            query($owner: String!, $name: String!, $prAfter: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: [OPEN], first: 30, after: $prAfter, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    id
+                    number
+                    title
+                    body
+                    isDraft
+                    mergeable
+                    mergeStateStatus
+                    baseRefName
+                    headRefName
+                    headRefOid
+                    headRepository { nameWithOwner }
+                    author { login }
+                    labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
+                    reviewThreads(first: 100) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { isResolved }
+                    }
+                    reviews(last: 50) {
+                      pageInfo { hasPreviousPage }
+                      nodes { state submittedAt body commit { oid } author { login } }
+                    }
+                    comments(last: 50) {
+                      pageInfo { hasPreviousPage }
+                      nodes { createdAt body author { login } }
+                    }
+                    commits(last: 1) {
+                      nodes {
+                        commit {
+                          oid
+                          statusCheckRollup {
+                            contexts(first: 100) {
+                              pageInfo { hasNextPage }
+                              nodes {
+                                __typename
+                                ... on CheckRun { databaseId name status conclusion startedAt detailsUrl checkSuite { app { slug } workflowRun { workflow { name } } } }
+                                ... on StatusContext { context state createdAt }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          `;
+
+          const MORE_THREADS_QUERY = `
+            query($id: ID!, $after: String!) {
+              node(id: $id) {
+                ... on PullRequest {
+                  reviewThreads(first: 100, after: $after) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { isResolved }
+                  }
+                }
+              }
+            }
+          `;
+
+          async function fetchOpenPrs() {
+            const prs = [];
+            let prAfter = null;
+            for (let page = 0; page < 10; page++) {
+              const data = await ghGraphql(OPEN_PRS_QUERY, { owner, name, prAfter });
+              const conn = data?.repository?.pullRequests;
+              if (!conn) break;
+              prs.push(...(conn.nodes || []));
+              if (!conn.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
+              prAfter = conn.pageInfo.endCursor;
+            }
+            for (const pr of prs) {
+              let pageInfo = pr.reviewThreads?.pageInfo;
+              while (pageInfo?.hasNextPage && pageInfo.endCursor) {
+                const more = await ghGraphql(MORE_THREADS_QUERY, { id: pr.id, after: pageInfo.endCursor });
+                const next = more?.node?.reviewThreads;
+                if (!next) break;
+                pr.reviewThreads.nodes.push(...(next.nodes || []));
+                pageInfo = next.pageInfo;
+              }
+            }
+            return prs;
+          }
+
+          function cStatus(c) {
+            return c.__typename === "StatusContext"
+              ? ((c.state || "").toUpperCase() === "PENDING" ? "PENDING" : "COMPLETED")
+              : (c.status || "").toUpperCase();
+          }
+
+          async function evaluatePr(pr, allPrs, mergedSiblingInPass) {
+            if (!pr || pr.isDraft) return { allow: false, reason: "draft" };
+            if ((pr.headRepository?.nameWithOwner || "").toLowerCase() !== repo.toLowerCase()) {
+              return { allow: false, reason: "external fork PR" };
+            }
+            if (pr.baseRefName !== "main") return { allow: false, reason: `base=${pr.baseRefName} != main` };
+            if (/^\s*\[?wip\]?[:\s]/i.test(pr.title || "")) return { allow: false, reason: "WIP title" };
+            if (pr.labels?.pageInfo?.hasNextPage) {
+              return { allow: false, reason: "labels pagination truncated (>50 labels)" };
+            }
+            const labels = new Set((pr.labels?.nodes || []).map((l) => (l?.name || "").toLowerCase()));
+            for (const h of HOLD_LABELS) {
+              if (labels.has(h)) return { allow: false, reason: `label:${h}` };
+            }
+            if (pr.mergeable === "CONFLICTING") return { allow: false, reason: "merge conflicts" };
+
+            const headSha = pr.headRefOid;
+            const lastCommit = pr.commits?.nodes?.[0]?.commit;
+            if (!headSha || (lastCommit?.oid && lastCommit.oid !== headSha)) {
+              return { allow: false, reason: "head commit rollup out of sync" };
+            }
+            if (lastCommit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage) {
+              return { allow: false, reason: "check rollup truncated (>100 contexts)" };
+            }
+
+            const contexts = deduplicateContexts(lastCommit?.statusCheckRollup?.contexts?.nodes);
+            for (const c of contexts) {
+              const checkName = c.name || c.context || "";
+              if (c.__typename === "CheckRun") {
+                if ((c.status || "").toUpperCase() !== "COMPLETED") {
+                  return { allow: false, reason: `check "${checkName}" is ${c.status}` };
+                }
+                if (!GREEN_CONCLUSIONS.has((c.conclusion || "").toUpperCase())) {
+                  return { allow: false, reason: `check "${checkName}" concluded ${c.conclusion}` };
+                }
+              } else if (c.__typename === "StatusContext") {
+                if ((c.state || "").toUpperCase() !== "SUCCESS") {
+                  return { allow: false, reason: `status "${checkName}" is ${c.state}` };
+                }
+              }
+            }
+
+            if (ciWorkflow) {
+              const runsRes = await ghRest(`/repos/${repo}/actions/workflows/${ciWorkflow.id}/runs?head_sha=${headSha}&per_page=10`);
+              if (!runsRes.ok) {
+                return { allow: false, reason: `CI workflow runs lookup failed (HTTP ${runsRes.status})` };
+              }
+              const runs = runsRes.data?.workflow_runs || [];
+              if (runs.length === 0) {
+                return { allow: false, reason: `CI workflow has not run on ${headSha.slice(0, 7)} yet` };
+              }
+              const latestCi = runs[0];
+              if (latestCi.status !== "completed" || latestCi.conclusion !== "success") {
+                return { allow: false, reason: `latest CI run is ${latestCi.status}/${latestCi.conclusion}` };
+              }
+            }
+
+            if (pr.reviews?.pageInfo?.hasPreviousPage || pr.comments?.pageInfo?.hasPreviousPage) {
+              return { allow: false, reason: "review/comment history >50 items requires manual review" };
+            }
+
+            const unresolvedCount = (pr.reviewThreads?.nodes || []).filter((t) => t && t.isResolved === false).length;
+            if (unresolvedCount > 0) {
+              return { allow: false, reason: `${unresolvedCount} unresolved review thread(s)`, threadsOnly: true };
+            }
+
+            const author = pr.author?.login || "";
+            const releaseMatch = pr.headRefName?.startsWith("release-please--")
+              ? RELEASE_TITLE_RE.exec((pr.title || "").trim())
+              : null;
+
+            if (releaseMatch) {
+              const [maj, min, pat] = [Number(releaseMatch[1]), Number(releaseMatch[2]), Number(releaseMatch[3])];
+              if (maj >= 1 && min === 0 && pat === 0 && !labels.has("screenshots-verified")) {
+                if (await checkHasUiSurface()) {
+                  return {
+                    allow: false,
+                    reason: `major UI release v${maj}.0.0 requires "screenshots-verified" label after refreshing README/showcase screenshots`,
+                  };
+                }
+              }
+              if (!labels.has("release-now") && !labels.has("emergency")) {
+                if (mergedSiblingInPass) {
+                  return {
+                    allow: false,
+                    reason: "deferring Release Please PR until Release Please incorporates sibling PR merged in this pass",
+                  };
+                }
+                const activeSiblings = (allPrs || []).filter((other) => {
+                  if (!other || other.number === pr.number) return false;
+                  if (other.isDraft) return false;
+                  if ((other.headRepository?.nameWithOwner || "").toLowerCase() !== repo.toLowerCase()) return false;
+                  if (other.baseRefName !== "main") return false;
+                  if (other.headRefName?.startsWith("release-please--")) return false;
+                  if (/^\s*\[?wip\]?[:\s]/i.test(other.title || "")) return false;
+                  const oLabels = new Set((other.labels?.nodes || []).map((l) => (l?.name || "").toLowerCase()));
+                  for (const h of HOLD_LABELS) {
+                    if (oLabels.has(h)) return false;
+                  }
+                  const otherAuthor = other.author?.login || "";
+                  if (DEPENDABOT_RE.test(otherAuthor) && !classifyDependabot(other.title, other.body).allow) {
+                    return false;
+                  }
+                  return true;
+                });
+                if (activeSiblings.length > 0) {
+                  const refs = activeSiblings.map((o) => `#${o.number}`).join(", ");
+                  return {
+                    allow: false,
+                    reason: `deferring Release Please PR to coalesce with ${activeSiblings.length} in-flight sibling PR(s): ${refs} (add "release-now" label to override)`,
+                  };
+                }
+                if (rpWorkflow) {
+                  const rpRunsRes = await ghRest(`/repos/${repo}/actions/workflows/${rpWorkflow.id}/runs?branch=main&per_page=5`);
+                  if (rpRunsRes.ok) {
+                    const rpRunning = (rpRunsRes.data?.workflow_runs || []).some(
+                      (r) => r.status !== "completed" && String(r.id) !== currentRunId,
+                    );
+                    if (rpRunning) {
+                      return { allow: false, reason: "Release Please workflow is currently running on main" };
+                    }
+                  }
+                }
+              }
+              return { allow: true, lane: "release-please", reason: "Release Please PR CI green" };
+            }
+
+            if (DEPENDABOT_RE.test(author)) {
+              const dep = classifyDependabot(pr.title, pr.body);
+              return { allow: dep.allow, lane: "dependabot", reason: dep.reason };
+            }
+
+            if (hasUndisposedOutsideDiff(pr.reviews?.nodes, pr.comments?.nodes, headSha, pr.body)) {
+              return { allow: false, reason: "undisposed Outside-diff-range review comment" };
+            }
+
+            if (hasCodeRabbitConfig && !labels.has("emergency")) {
+              const crCheck = contexts.find((c) => /coderabbit/i.test(c.name || c.context || ""));
+              const crReviewed = (pr.reviews?.nodes || []).some(
+                (r) => CODERABBIT_RE.test(r?.author?.login || "") && (!r?.commit?.oid || r.commit.oid === headSha),
+              );
+              if (!crCheck && !crReviewed) {
+                return { allow: false, reason: "waiting for CodeRabbit review to start/complete" };
+              }
+              if (crCheck && cStatus(crCheck) !== "COMPLETED") {
+                return { allow: false, reason: "CodeRabbit check still running" };
+              }
+            }
+
+            return { allow: true, lane: "standard", reason: "all CI & review gates green" };
+          }
+
+          const maxPasses = eventName === "pull_request_review_comment" ? 4 : 1;
+          for (let pass = 0; pass < maxPasses; pass++) {
+            const prs = (await fetchOpenPrs()).sort((a, b) => {
+              const aRel = a.headRefName?.startsWith("release-please--") ? 1 : 0;
+              const bRel = b.headRefName?.startsWith("release-please--") ? 1 : 0;
+              return aRel - bRel;
+            });
+            let waitThreads = false;
+            let mergedSiblingInPass = false;
+            let updatedBehindInPass = false;
+            for (const pr of prs) {
+              const verdict = await evaluatePr(pr, prs, mergedSiblingInPass);
+              console.log(`PR #${pr.number} (${pr.headRefName} @ ${pr.headRefOid?.slice(0, 7)}): allow=${verdict.allow} (${verdict.reason})`);
+              if (!verdict.allow) {
+                if (verdict.threadsOnly) waitThreads = true;
+                continue;
+              }
+              const isBehind = (pr.mergeStateStatus || "").toUpperCase() === "BEHIND";
+              if (isBehind && verdict.lane === "release-please") {
+                console.log(`PR #${pr.number} is BEHIND; waiting for Release Please to refresh branch.`);
+                continue;
+              }
+              if (isBehind && updatedBehindInPass) {
+                console.log(`PR #${pr.number} is BEHIND; deferring branch update until earlier updated PR lands.`);
+                continue;
+              }
+              const { token: mergeToken, revoke } = await mintRepoAppToken();
+              try {
+                const tryUpdateBehindBranch = async (why) => {
+                  if (verdict.lane === "release-please") {
+                    console.log(`PR #${pr.number} is BEHIND (${why}); waiting for Release Please to refresh branch.`);
+                    return true;
+                  }
+                  if (updatedBehindInPass) {
+                    console.log(`PR #${pr.number} is BEHIND (${why}); deferring branch update until earlier updated PR lands.`);
+                    return true;
+                  }
+                  const updRes = await ghRest(`/repos/${repo}/pulls/${pr.number}/update-branch`, {
+                    token: mergeToken,
+                    method: "PUT",
+                    body: { expected_head_sha: pr.headRefOid },
+                  });
+                  if (updRes.ok) {
+                    updatedBehindInPass = true;
+                    console.log(`Updated BEHIND branch for PR #${pr.number} (${verdict.lane}, ${why}); waiting for fresh CI.`);
+                    return true;
+                  }
+                  console.error(`Update-branch for PR #${pr.number} returned HTTP ${updRes.status}: ${updRes.text}`);
+                  return false;
+                };
+                if (isBehind) {
+                  await tryUpdateBehindBranch("mergeStateStatus=BEHIND");
+                  continue;
+                }
+                let mergeRes = await ghRest(`/repos/${repo}/pulls/${pr.number}/merge`, {
+                  token: mergeToken,
+                  method: "PUT",
+                  body: { merge_method: "squash", sha: pr.headRefOid },
+                });
+                if (mergeRes.status === 405) {
+                  await sleep(5000);
+                  const freshPr = await ghRest(`/repos/${repo}/pulls/${pr.number}`);
+                  if (!freshPr.ok) {
+                    console.error(`Re-fetch PR #${pr.number} before 405 retry failed (HTTP ${freshPr.status})`);
+                    continue;
+                  }
+                  const freshLabels = new Set((freshPr.data?.labels || []).map((l) => (l?.name || "").toLowerCase()));
+                  if ([...HOLD_LABELS].some((h) => freshLabels.has(h)) || freshPr.data?.draft) {
+                    console.log(`PR #${pr.number} acquired hold/draft before 405 retry; skipping.`);
+                    continue;
+                  }
+                  const freshState = (freshPr.data?.mergeable_state || "").toLowerCase();
+                  const freshBehind =
+                    freshState === "behind" ||
+                    (mergedSiblingInPass && /required status checks are expected|not up to date/i.test(mergeRes.text || ""));
+                  if (freshBehind && freshPr.data?.head?.sha === pr.headRefOid) {
+                    await tryUpdateBehindBranch("HTTP 405 behind/strict-checks");
+                    continue;
+                  }
+                  mergeRes = await ghRest(`/repos/${repo}/pulls/${pr.number}/merge`, {
+                    token: mergeToken,
+                    method: "PUT",
+                    body: { merge_method: "squash", sha: pr.headRefOid },
+                  });
+                }
+                if (!mergeRes.ok) {
+                  console.error(`Merge PR #${pr.number} returned HTTP ${mergeRes.status}: ${mergeRes.text}`);
+                  continue;
+                }
+                if (verdict.lane !== "release-please") {
+                  mergedSiblingInPass = true;
+                }
+                console.log(`Merged PR #${pr.number} (${verdict.lane}) -> ${mergeRes.data?.sha || "ok"}`);
+                const encodedRef = pr.headRefName.split("/").map(encodeURIComponent).join("/");
+                const delRes = await ghRest(`/repos/${repo}/git/refs/heads/${encodedRef}`, {
+                  token: mergeToken,
+                  method: "DELETE",
+                });
+                if (!delRes.ok && delRes.status !== 204 && delRes.status !== 404 && delRes.status !== 422) {
+                  console.warn(`Branch cleanup for ${pr.headRefName} returned HTTP ${delRes.status}`);
+                }
+              } finally {
+                await revoke();
+              }
+            }
+            if (!waitThreads || pass + 1 >= maxPasses) break;
+            console.log("Waiting 10s in case review thread reply is immediately followed by thread resolution...");
+            await sleep(10000);
+          }
+          EOF
