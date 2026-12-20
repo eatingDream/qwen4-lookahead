@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Self-contained zero-dependency C++ loader & AVX2-ready forward helper for Qwen4-Lookahead
 // (`lookahead_routers.safetensors`, 41.46 MB FP16) integrated into Niko1221/Strata v0.2.26+.
 //

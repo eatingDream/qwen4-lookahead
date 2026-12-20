@@ -76,7 +76,7 @@ Alongside default lossless Mode A, the repository includes two opt-in experiment
 
 The trained weights are specific to Qwen4-35B-A3B's 4-stream HyperConnection and router geometry; adapting to another MoE architecture requires re-fitting the closed-form Ridge projection (under two minutes on a single GPU once routing traces are collected). In addition, SGLang's Marlin W4A16 kernel uses non-deterministic split-K atomic reductions even with precopy off, so exact bit-for-bit parity is established on deterministic oMLX, standalone CUDA, and Strata byte-exact swap verification. I have not yet run an ablation that trains a predictor on only the collapsed 2048-d vector, or one that removes the Layer 1 PLE, so the root cause in §2 is my best reading of the architecture, not a proven decomposition.
 
-All code, C++20/CUDA and SGLang integrations, the full technical report, sanitized benchmark logs, and both the default 244K and optional 49K ablation weights are released under the MIT license:
+All code, C++20/CUDA and SGLang integrations, the full technical report, sanitized benchmark logs, and both the default 244K and optional 49K ablation weights are released under the MITNC-1.0 license:
 
 - Repository: [https://github.com/eatingDream/qwen4-lookahead](https://github.com/eatingDream/qwen4-lookahead)
 - Release v1.0.0 Weights: [https://github.com/eatingDream/qwen4-lookahead/releases/tag/v1.0.0](https://github.com/eatingDream/qwen4-lookahead/releases/tag/v1.0.0)

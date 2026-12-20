@@ -2,7 +2,7 @@
 
 **Universal 41.46 MB FP16 cross-layer 4-stream HyperConnection MoE expert lookahead router and multi-backend offloading accelerator for `Qwen/Qwen4-35B-A3B` across Apple Silicon `oMLX` (T=1 and native MTP), `Niko1221/Strata`, `SGLang` Paged Experts, and standalone PyTorch/CUDA.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-2563EB.svg)](LICENSE)
 [![Weights: 41.46 MB FP16](https://img.shields.io/badge/Weights-41.46%20MB%20FP16-475569.svg)](SHA256SUMS.weights.txt)
 [![Mode A: 0-Bit Lossless](https://img.shields.io/badge/Mode%20A-0--Bit%20Lossless-2A9D8F.svg)](docs/TECHNICAL_REPORT.md)
 
@@ -98,4 +98,4 @@ Switchable CLI modes:
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MITNC-1.0 — see [LICENSE](LICENSE).
