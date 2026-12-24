@@ -2,6 +2,8 @@
 
 **Universal 41.46 MB FP16 cross-layer 4-stream HyperConnection MoE expert lookahead router and multi-backend offloading accelerator for `Qwen/Qwen4-35B-A3B` across Apple Silicon `oMLX` (T=1 and native MTP), `Niko1221/Strata`, `SGLang` Paged Experts, and standalone PyTorch/CUDA.**
 
+[![CI](https://github.com/eatingDream/qwen4-lookahead/actions/workflows/ci.yml/badge.svg)](https://github.com/eatingDream/qwen4-lookahead/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/eatingDream/qwen4-lookahead?color=2563EB)](https://github.com/eatingDream/qwen4-lookahead/releases/latest)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-2563EB.svg)](LICENSE)
 [![Weights: 41.46 MB FP16](https://img.shields.io/badge/Weights-41.46%20MB%20FP16-475569.svg)](SHA256SUMS.weights.txt)
 [![Mode A: 0-Bit Lossless](https://img.shields.io/badge/Mode%20A-0--Bit%20Lossless-2A9D8F.svg)](docs/TECHNICAL_REPORT.md)
@@ -95,6 +97,7 @@ Switchable CLI modes:
 - **`autoresearch/prepare_and_judge.py`** — Frozen evaluation ruler (`SHA256SUMS.txt`)
 - **`benchmarks/`** — Sanitized JSON benchmark records across all evaluated runtimes
 - **`SHA256SUMS.txt` / `SHA256SUMS.weights.txt`** — Checksums for tracked artifacts and GitHub Releases weight assets (`lookahead_routers.safetensors` default 244K + optional `lookahead_routers_49k_ablation.safetensors` 49K ablation)
+- **[`SECURITY.md`](SECURITY.md)** / **[`AGENTS.md`](AGENTS.md)** — Security disclosure policy and agent/contributor verification guide
 
 ## License
 
