@@ -11,9 +11,6 @@ Pre-trained weights are distributed via **GitHub Releases** as flat files:
 Place all downloaded Release weight files in one directory (for example `release_assets/`) and verify checksums:
 
 ```bash
-# Verify in-repository integration artifacts and frozen evaluation harness
-shasum -a 256 -c SHA256SUMS.txt
-
 # Verify downloaded GitHub Releases weight assets (4/4 files)
 (cd release_assets && shasum -a 256 -c ../SHA256SUMS.weights.txt)
 ```

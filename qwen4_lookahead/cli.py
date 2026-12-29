@@ -20,9 +20,6 @@ from pathlib import Path
 
 from .concise_think import ConciseThinkConfig, ConciseThinkController
 
-WEIGHTS_SHA256_V1 = "259b1908850438febe2de1f8d247674cb6c7773fcabc9733a9ced3776ce373b6"
-WEIGHTS_SHA256_49K_ABLATION = "1821690c281a5e140d915896370801d303219bed652238f32131d9c4b22c48bc"
-
 
 def _resolve_weights_path(weights_arg: str) -> str:
     """Resolve local path or download from a GitHub Release HTTPS URL into ~/.cache/qwen4-lookahead."""

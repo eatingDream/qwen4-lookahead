@@ -5,7 +5,6 @@ Cross-layer 4-stream HyperConnection MoE expert lookahead router and multi-backe
 ## Verification
 
 ```bash
-sha256sum -c SHA256SUMS.txt   # macOS: shasum -a 256 -c SHA256SUMS.txt
 scripts/check_sanitized.sh
 pytest -q tests/test_integrations.py -k "not safetensors_cpp_header_contract"
 ```

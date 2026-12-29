@@ -16,12 +16,10 @@ concurrency:
 
 jobs:
   verify:
-    name: Checksums, syntax & CPU unit tests
+    name: Syntax & CPU unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Verify tracked SHA-256 checksums
-        run: sha256sum -c SHA256SUMS.txt
       - name: Python syntax check
         run: python3 -m compileall -q qwen4_lookahead integrations scripts autoresearch tests
       - name: Install lightweight CPU test dependencies

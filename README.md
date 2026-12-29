@@ -94,9 +94,9 @@ Switchable CLI modes:
 - **`integrations/strata/`** — C++20 safetensors loader (`qwen4_lookahead_strata.hpp`) and async CUDA side-stream patch (`strata_v0226_qwen4_lookahead.patch`)
 - **`integrations/sglang/`** — CUDA-Graph-safe `precopy_experts` plugin (`qwen4_lookahead_precopy.py`) and Paged Experts adapter
 - **`scripts/`** — Training (`train_lookahead.py`), multi-engine benchmarks (`bench_omlx.py`, `bench_omlx_mtp.py`, `bench_strata.py`, `bench_sglang.py`, `bench_cuda.py`), optional modes evaluation (`eval_optional_modes.py`), and summary generator (`summarize_benchmarks.py`)
-- **`autoresearch/prepare_and_judge.py`** — Frozen evaluation ruler (`SHA256SUMS.txt`)
+- **`autoresearch/prepare_and_judge.py`** — Frozen evaluation ruler
 - **`benchmarks/`** — Sanitized JSON benchmark records across all evaluated runtimes
-- **`SHA256SUMS.txt` / `SHA256SUMS.weights.txt`** — Checksums for tracked artifacts and GitHub Releases weight assets (`lookahead_routers.safetensors` default 244K + optional `lookahead_routers_49k_ablation.safetensors` 49K ablation)
+- **`SHA256SUMS.weights.txt`** — Checksums for GitHub Releases weight assets (`lookahead_routers.safetensors` default 244K + optional `lookahead_routers_49k_ablation.safetensors` 49K ablation)
 - **[`SECURITY.md`](SECURITY.md)** / **[`AGENTS.md`](AGENTS.md)** — Security disclosure policy and agent/contributor verification guide
 
 ## License
