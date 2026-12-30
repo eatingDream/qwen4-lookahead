@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
 import struct
 import sys
+import types
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -73,3 +76,39 @@ def test_safetensors_cpp_header_contract():
                 assert (b - a) == nbytes, f"{key} bytes {b - a} != {nbytes} in {wpath}"
                 assert hdr[key]["dtype"] == "F16", f"{key} dtype {hdr[key]['dtype']} != F16 in {wpath}"
     assert checked >= 1, "At least one lookahead_routers.safetensors artifact should exist"
+
+
+def test_frozen_evaluation_ruler_sha256_matches_sealed_benchmarks():
+    """Verify autoresearch/prepare_and_judge.py sha256_self() matches sealed benchmark records."""
+    ruler_path = REPO_ROOT / "autoresearch" / "prepare_and_judge.py"
+    file_sha = hashlib.sha256(ruler_path.read_bytes()).hexdigest()
+
+    if importlib.util.find_spec("torch") is not None:
+        from autoresearch.prepare_and_judge import sha256_self
+
+        actual_sha = sha256_self()
+    else:
+        # Lightweight CPU CI omits torch; stub it transiently to invoke sha256_self().
+        prev_torch = sys.modules.get("torch")
+        sys.modules["torch"] = types.ModuleType("torch")
+        try:
+            spec = importlib.util.spec_from_file_location("_ruler_sha_check", ruler_path)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            actual_sha = mod.sha256_self()
+        finally:
+            if prev_torch is None:
+                sys.modules.pop("torch", None)
+            else:
+                sys.modules["torch"] = prev_torch
+
+    assert actual_sha == file_sha
+    for rel in (
+        "benchmarks/sealed/sealed_49k_ablation.json",
+        "benchmarks/sealed/zero_order_baselines.json",
+    ):
+        record = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        assert record["ruler_sha256"] == actual_sha, (
+            f"{rel} ruler_sha256 ({record['ruler_sha256']}) != prepare_and_judge.py ({actual_sha})"
+        )
